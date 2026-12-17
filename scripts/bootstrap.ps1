@@ -29,7 +29,8 @@ param(
     [switch]$ExportInventory,
     [string]$InventoryPath,
     [string]$Profile,
-    [string]$Workspace
+    [string]$Workspace,
+    [int]$WingetTimeoutSec = 600
 )
 
 $ErrorActionPreference = 'Continue'
@@ -39,13 +40,16 @@ $script:gapsLeft = 0
 $script:segBase = 0
 $script:warns = 0
 $script:fixes = 0
+# Per-package winget install cap (seconds). 0/invalid falls back to 600.
+$script:wingetTimeoutSec = if ($WingetTimeoutSec -gt 0) { [int]$WingetTimeoutSec } else { 600 }
 
-# -RepairG2 is the explicit switch; -Apply implies it (a bare-machine run should
-# end usable, not just "installed some tools").
-$script:doG2 = ($RepairG2 -or $Apply)
 # -DryRun: run the -Apply path for detection, but every write becomes a "plan:" line.
 $script:dryRun = [bool]$DryRun
 if ($DryRun) { $Apply = $true }
+# -RepairG2 is the explicit switch; -Apply implies it (a bare-machine run should
+# end usable, not just "installed some tools"). Computed AFTER DryRun promotes
+# Apply, so -DryRun previews G2 repairs too.
+$script:doG2 = ($RepairG2 -or $Apply)
 # G2 write log - printed at the end of the G2 section with paired rollback commands.
 $script:g2Changes = @()
 $script:manifestPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config\manifest.json'
@@ -417,6 +421,19 @@ function Get-WingetId($toolName, $fallback) {
     return $fallback
 }
 
+function Get-ToolMin($toolName, $field, $fallback) {
+    # Thresholds come from manifest.tools[] (verify reads the same fields).
+    # Hardcoding them here once let bootstrap and verify disagree after a manifest edit.
+    try {
+        $mf = Get-Manifest
+        if ($mf -and $mf.tools) {
+            $t = @($mf.tools | Where-Object { $_.name -eq $toolName }) | Select-Object -First 1
+            if ($t -and $null -ne $t.$field) { return [int]$t.$field }
+        }
+    } catch { }
+    return [int]$fallback
+}
+
 function Install-PathFix($tEntry, $probeCmd, $probeArgs) {
     # Installed but not on PATH is the classic trap: try manifest pathDirs, add the
     # FIRST dir that actually contains the exe, and refresh the CURRENT process PATH
@@ -463,8 +480,25 @@ function Install-Pkg($id, $label, $optional, $probeCmd, $probeArgs) {
     Say "installing $label via winget ($id) ..."
     try {
         # --disable-interactivity: an interactive prompt would hang an unattended run.
-        & winget install --id $id --exact --accept-source-agreements --accept-package-agreements --silent --disable-interactivity 2>&1 | Out-Null
-        $rc = $LASTEXITCODE
+        # Bounded wait: a winget source/CDN that stalls (seen live: ExifTool download
+        # hanging 9+ min with no progress) must not freeze the whole bootstrap.
+        # Start-Process + WaitForExit(ms) gives us a hard cap PS 5.1 can enforce.
+        $wgArgs = @(
+            'install', '--id', $id, '--exact',
+            '--accept-source-agreements', '--accept-package-agreements',
+            '--silent', '--disable-interactivity'
+        )
+        $wgProc = Start-Process -FilePath 'winget' -ArgumentList $wgArgs -PassThru -WindowStyle Hidden
+        $rc = $null
+        if (-not $wgProc.WaitForExit($script:wingetTimeoutSec * 1000)) {
+            try { $wgProc.Kill() } catch { }
+            Say "$label winget install timed out after $($script:wingetTimeoutSec)s - killed, continuing" 'warn'
+            $probe = $null
+            return
+        } else {
+            $wgProc.WaitForExit()
+            $rc = $wgProc.ExitCode
+        }
         # Do not trust winget's exit code - probe the command after install.
         # Probe the command the caller passed explicitly instead of wildcard-matching
         # $label. label is a display string; renaming it would silently break the probe.
@@ -593,7 +627,7 @@ if (-not $wsPath) { $wsPath = $env:DSH_WORKSPACE }
 $mfWs = Get-Manifest
 if (-not $wsPath -and $mfWs -and $mfWs.workspace -and $mfWs.workspace.default) { $wsPath = $mfWs.workspace.default }
 if (-not $wsPath) { $wsPath = 'C:\DSH' + [char]0x7A7A + [char]0x95F4 }
-$wsConfigured = [bool]($env:DSH_WORKSPACE -or ($mfWs -and $mfWs.workspace -and $mfWs.workspace.default))
+$wsConfigured = [bool]($Workspace -or $env:DSH_WORKSPACE -or ($mfWs -and $mfWs.workspace -and $mfWs.workspace.default))
 
 # DSH_HOME can be overridden: bare-metal simulation and a different user name both need it
 $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
@@ -608,6 +642,7 @@ elseif ($prof -eq 'dsh') { $script:hasDsh = $true }
 elseif ($env:DSH_MODULES -and $env:DSH_MODULES.Trim().ToLower() -eq 'core') { $script:hasDsh = $false }
 else { $script:hasDsh = ((Resolve-DshRoot) -ne $null) -or (Test-Path -LiteralPath $dshHome) }
 if (-not $script:hasDsh) { Say 'profile: core - DSH sections (0/G/G2/H/L) skipped' 'info' }
+if ($RepairG2 -and -not $script:hasDsh) { Say '-RepairG2 has no effect in core profile (DSH layer disabled)' 'warn' }
 
 # -ExportInventory is a standalone action (like -DedupPath): dump and exit.
 if ($ExportInventory) {
@@ -652,24 +687,38 @@ if ($pendingReboot.Count -gt 0) {
 # ============ A. core runtimes ============
 Say 'A. core runtimes' 'head'
 
+$nodeMin = Get-ToolMin 'node' 'minMajor' 24
 $node = Get-CmdVersion 'node' '--version'
 if ($node) {
     $major = 0
     if ($node -match 'v(\d+)') { $major = [int]$Matches[1] }
-    if ($major -ge 24) { Say "node $node" 'ok' }
-    else { Say "node $node (need 24+; if winget LTS lags behind, install manually from https://nodejs.org)" 'bad' }
-} else { Say "node not found" 'bad'; Install-Pkg (Get-WingetId 'node' 'OpenJS.NodeJS.LTS') 'Node.js' $false 'node' '--version' }
+    if ($major -ge $nodeMin) { Say "node $node" 'ok' }
+    else { Say "node $node (need $nodeMin+; if winget LTS lags behind, install manually from https://nodejs.org)" 'bad' }
+} else { Install-Pkg (Get-WingetId 'node' 'OpenJS.NodeJS.LTS') 'Node.js' $false 'node' '--version' }
 
 $python = Get-CmdVersion 'python' '--version'
 $pyName = 'python'
 if (-not $python) { $python = Get-CmdVersion 'python3' '--version'; if ($python) { $pyName = 'python3' } }
 if ($python) {
+    $pyMin = Get-ToolMin 'python' 'minMinor' 12
     if ($python -match '3\.(\d+)') {
         $pyMinor = [int]$Matches[1]
-        if ($pyMinor -ge 12) { Say "python $python" 'ok' }
-        else { Say "python $python (need 3.12+)" 'bad' }
+        if ($pyMinor -ge $pyMin) { Say "python $python" 'ok' }
+        else { Say "python $python (need 3.$pyMin+)" 'bad' }
     } else { Say "python $python" 'ok' }
-} else { Say "python not found" 'bad'; Install-Pkg (Get-WingetId 'python' 'Python.Python.3.12') 'Python 3.12' $false 'python' '--version' }
+} else {
+    Install-Pkg (Get-WingetId 'python' 'Python.Python.3.12') 'Python 3.12' $false 'python' '--version'
+    # Re-probe after a fresh install: sections E/F gate on $python, so leaving it
+    # empty silently skipped pip packages while the gap accounting said fixed.
+    if ($Apply) {
+        $python = Get-CmdVersion 'python' '--version'
+        if ($python) { $pyName = 'python' }
+        else {
+            $python = Get-CmdVersion 'python3' '--version'
+            if ($python) { $pyName = 'python3' }
+        }
+    }
+}
 
 $git = Get-CmdVersion 'git' '--version'
 if ($git) { Say "git $git" 'ok' } else { Say "git not found (optional but recommended)" 'warn'; Install-Pkg (Get-WingetId 'git' 'Git.Git') 'Git' $true 'git' '--version' }
@@ -719,7 +768,6 @@ if ($sevenDir) {
         if ($Apply) { Add-PathEntry $sevenDir | Out-Null }
     }
 } else {
-    Say "7-Zip not installed" 'bad'
     Install-Pkg (Get-WingetId '7z' '7zip.7zip') '7-Zip' $false '7z' ''
 }
 
@@ -746,7 +794,7 @@ $jq = Get-CmdVersion 'jq' '--version'
 if ($jq) { Say "jq present" 'ok' } else { Say "jq not found (agent JSON handling)" 'warn'; Install-Pkg (Get-WingetId 'jq' 'jqlang.jq') 'jq' $true 'jq' '--version' }
 
 $exiftool = Get-CmdVersion 'exiftool' '-ver'
-if ($exiftool) { Say "exiftool $exiftool" 'ok' } else { Say "exiftool not found (osint/exif.py degrades silently)" 'warn'; Install-Pkg (Get-WingetId 'exiftool' 'ExifTool.ExifTool') 'exiftool' $true 'exiftool' '-ver' }
+if ($exiftool) { Say "exiftool $exiftool" 'ok' } else { Say "exiftool not found (osint/exif.py degrades silently)" 'warn'; Install-Pkg (Get-WingetId 'exiftool' 'OliverBetz.ExifTool') 'exiftool' $true 'exiftool' '-ver' }
 
 # puppeteer lives inside the workspace, so it can only be installed once the workspace exists
 $pptrDir = Join-Path $wsPath '_tools\browser'

@@ -239,6 +239,7 @@ PATH 备份失败时脚本会**拒绝改动**（fail-closed），不会出现「
 | `-ExportInventory` | 导出换机清单（winget export + 两套 pip + npm）到 `~/.dsh/inventory-*.json` |
 | `-Profile Core\|Dsh` | 模块档：Core 跳过 DSH 段（0/G/G2/H/L），Dsh 全跑。默认自动探测 |
 | `-Workspace <路径>` | 指定工作区，优先级：参数 > `DSH_WORKSPACE` > manifest > 默认 |
+| `-WingetTimeoutSec <秒>` | 单个 winget 安装的超时秒数（默认 600；≤0 按 600 处理）。超时强杀 winget 并记警告继续 |
 
 退出码：`0` 全过 / `1` 有硬缺口 / `2` 仅提醒（与 `verify.mjs` 一致）。
 
