@@ -3,308 +3,208 @@ name: win-env-bootstrap
 description: 通用 Windows 换机内核 + 可选 DSH 专属层：把新机常用公开工具装齐并自检，十八类检查。说「装环境」「换电脑」「新机器」「环境没配」「bootstrap」「一键配环境」时触发。core 档不依赖任何 agent 框架，任意用户可用；DSH 用户自动追加专属层（装本体/拷工作区/填凭据仍是人工前置）。能自动装的只有一部分，其余只报告；PATH 缺项自动补、重复项自动去重（先备份）。
 ---
 
-# win-env-bootstrap · 新机环境一次装齐
+# win-env-bootstrap · Windows 换机环境引导
 
-> 2026-11-18 起草，2026-11-19 建仓（原名 dsh-env-bootstrap，2026-11-20 随 core/dsh 分层更名）。
-> 定位：**通用 Windows 换机内核**——core 档把周围一圈公开工具补齐并自检，任何框架/用户可用；
-> dsh 档在其上追加 DSH 专属层（插件前置修复、人格/技能库等）。
+> 2026-11-18 起草，2026-11-19 建仓（原名 dsh-env-bootstrap，2026-11-20 随 core/dsh 分层更名）；2026-12-17 修复 winget 超时等 7 处问题并重构文档。
+> 定位：**通用 Windows 换机内核**——core 档补公开工具并自检，任何用户/框架可用；dsh 档追加 DSH 专属层。
+> 用户文档 [README.md](README.md)；维护者必读 [MAINTAINING.md](MAINTAINING.md)；维护记录 [docs/维护日志.md](docs/维护日志.md)。
 
-## 两种用法（core / dsh 双档）
+## 档位与自动探测
 
-| 档 | 给谁 | 跑什么 |
+| 档 | 适用对象 | 段 |
 |---|---|---|
-| **core** | 任何换机用户、任何 agent/开发框架 | A–F / I / J / K / O / P —— 只依赖 Windows + winget/pip/npm |
-| **dsh** | DSH 用户（在 core 之上追加） | 00 / G / G2 / H / L / M / N |
+| **core** | 任意换机用户、任意 agent/开发框架 | A–F、I、J、K、N、O、P（12 段） |
+| **dsh** | DSH 用户（core 之上追加） | 全部 18 段：core 的 12 段 + 00、G、G2、H、L、M |
 
-默认自动探测（有 DSH 环境两档都跑，否则 core）；`--profile=core|dsh` / `-Profile Core|Dsh` 显式指定。
+- 自动探测：存在 DSH 安装根或 `~/.dsh`（`DSH_HOME`）时跑 dsh 全量，否则 core。
+- 显式覆盖：`bootstrap.ps1 -Profile Core|Dsh`；`verify.mjs --profile=core|dsh`。环境变量 `DSH_MODULES`：verify 中要求包含 `dsh` 才是全量，否则按 core；bootstrap 仅识别 `DSH_MODULES=core` 关闭 DSH 段。
+- `verify.mjs --only=<段名>` 点名即跑，不受档位过滤。
 
-## DSH 用户的两阶段：谁负责哪一段
+## 执行流程（给 agent）
 
-| 阶段 | 谁做 | 内容 |
-|---|---|---|
-| **一（前提）** | 人 + 官方安装器 | 装 DSH 本体；拷工作区目录和 `~/.dsh\`（含 `profiles\desktop\node_modules`）；填 `.credentials.yaml` |
-| **二（本工具）** | `bootstrap.ps1` + `verify.mjs` | 装齐公开工具、补 PATH 缺项、修 G2 加载前置、跑 18 类自检出中文报告 |
+1. 先认环境：是否有 DSH（宿主/`~/.dsh`）、工作区在哪、是否管理员、当前 PowerShell 是否为 5.1。
+2. 只读探测：
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File <技能目录>\scripts\bootstrap.ps1 -Check
+   # 预览 -Apply 的判断逻辑（写动作只打印 plan:，不动手）
+   powershell -NoProfile -ExecutionPolicy Bypass -File <技能目录>\scripts\bootstrap.ps1 -DryRun
+   ```
+3. 需要修复时执行 `-Apply`（隐含 `-RepairG2`），按需加 `-WithProxy` / `-WithScheduledTasks`；不要把 `-Apply` 的重试交给 `-DryRun`。
+4. 重开终端后跑详细自检：
+   ```bash
+   node <技能目录>/scripts/verify.mjs
+   node <技能目录>/scripts/verify.mjs --json
+   ```
+5. 退出码 `0` 全过 / `1` 硬缺口 / `2` 可运行但有提醒；按报告处理无法自动修复的项（人工前置、缺修复源等）。
 
-阶段一没做完，dsh 档只能报一堆红——它不代替阶段一。**core 档没有这个前置。**
+**不要做的事**
 
-> 🔧 **要改这个技能**（加检查项、加工具、修判据、查某条检查为什么不生效、或者接手维护）→ 先读 [`MAINTAINING.md`](MAINTAINING.md)。
-> 里面有文件地图、三条铁律（PS 5.1 必须纯 ASCII / 判据必须能跑红 / 改完三验）、九条踩过的坑、以及「哪些还没做」。
+- 不代替官方安装器装 DSH 本体；不拷 `~/.dsh`、工作区、`profiles\desktop\node_modules`；不填凭据。
+- 不修改 `~/.dsh\storages`、`~/.dsh\sessions` 等宿主数据；不改系统代理。
+- 不自动升级已安装但版本偏低的 Node / Python；不安装拿不到修复源的 G2 项。
+- 不把 `verify.mjs` 当写操作工具：它只做只读检查与可写性探针（探针用后删除，必要时创建 `~/.dsh/win-bash` 目录）。
 
-## 怎么用
-
-```powershell
-# 只探测，不改任何东西
-powershell -NoProfile -ExecutionPolicy Bypass -File <技能目录>\scripts\bootstrap.ps1 -Check
-
-# 装缺失的 + 配 PATH
-powershell -NoProfile -ExecutionPolicy Bypass -File <技能目录>\scripts\bootstrap.ps1 -Apply
-
-# 再加代理启动器和开机自启
-powershell -NoProfile -ExecutionPolicy Bypass -File <技能目录>\scripts\bootstrap.ps1 -Apply -WithProxy
-
-# 再加对话存档计划任务
-powershell -NoProfile -ExecutionPolicy Bypass -File <技能目录>\scripts\bootstrap.ps1 -Apply -WithScheduledTasks
-```
-
-装完 Node 之后跑详细自检：
-
-```bash
-node <技能目录>/scripts/verify.mjs
-```
-
-退出码：`0` 全过 / `1` 有硬缺口 / `2` 能跑但有提醒。
-
-## 十八类检查
-
-`config/manifest.json` 的 `categories` 是唯一清单，下面 18 行按它逐行排。
-「缺了怎么办」列写的是**脚本实际干的事**，不是打算干的事。
-
-| # | 类别 | 查什么 | 缺了怎么办 |
-|---|---|---|---|
-| 00 | **人工前置（阶段一）** | 装 DSH 本体 / 拷 `~/.dsh` / 拷工作区 / 填凭据 / 设 DSH_WORKSPACE | 只检查、只引导——阶段一是人工活，脚本从不做 |
-| A | **核心运行时** | Node 24+ / Python 3.12+ / Git / curl.exe / winget / pnpm | winget 装 Node、Python、Git；pnpm 先认 DSH 自带那份，没有才 `npm i -g`；**curl.exe / winget 只提示** |
-| B | **归档工具** | 7-Zip + 是否在 PATH（User 和 Machine 都查） | winget 装；装了但不在 PATH 就追加（改前备份到 `~/.dsh`，备份失败则不动） |
-| C | **媒体工具** | ffmpeg / ffprobe / yt-dlp / ImageMagick | ffmpeg、yt-dlp、ImageMagick 走 winget（用 `magick` 调，`convert` 会撞系统磁盘工具）；ffprobe 随 ffmpeg 装，缺了提示重装 Gyan.FFmpeg |
-| D | **浏览器自动化** | Chrome / puppeteer | Chrome 走 winget；puppeteer 在 `_tools\browser` 里自动 `npm i`（工作区没这目录才只提示） |
-| E | **逆向工具（可选）** | frida | 缺了走 pip 装 frida + frida-tools，装完复测 |
-| F | **Python 包** | 系统包 + wechat 取证包 + DSH 自带 python 核心包（清单来自 `manifest.pythonPackages`） | 全部缺了就走 pip 装（两套解释器分开装） |
-| G | **DSH 本体** | 宿主 exe / 解包树 / .dsh / profile bundles / 凭据内容 / CLI shim 在不在 PATH | **只检查**——官方安装器的事 |
-| G2 | **插件加载前置** | junction / 手工包 / 本地插件 / node:sqlite / 宿主可写 / profile 名 / win-bash / uv / Steam / PS 5.1 | **会修**（`-RepairG2`，`-Apply` 隐含）：从宿主拷 5 个手工包（`dsh-compaction-basic` 建 junction）、从 `~/.dsh/plugins` 按 manifest.g2.localPlugins 清单拷本地插件（作者机 4 个，公开仓库默认留空需自填）、缺凭据时写注释模板；**win-bash payload、soul schema、宿主缺失只提示** |
-| H | **工作区** | 七个目录 / 人格四件套 / 技能库 / pyb-pys 硬编码 | 缺目录 `-Apply` 自动建；人格、技能库只检查 |
-| I | **系统配置** | PATH 重复 / 执行策略生效值 / 计划任务动作 / 代码页 | 执行策略 Restricted\|AllSigned 自动改 CurrentUser RemoteSigned；PATH 重复项自动去重（`-Apply`/`-DedupPath`，先备份 path-dedup-*.txt）；计划任务只在 `-WithScheduledTasks` 时注册；代码页只提示 |
-| J | **网络** | 本地代理端口 7897 | 只提示（不开也能用） |
-| K | **代理与自启** | 启动器 vbs / Run 键 | `-WithProxy` 生成 vbs 并写 Run 键 |
-| L | **脚本可跑性** | check-paths / check-skills / persona-lint / check-persona-context | 只报哪个挂了、退出码多少 |
-| M | **总检** | 调 `dsh-selfcheck`，**退出码 0 才算过**（文案只作摘要） | 只报 |
-| N | **技能级可选依赖** | exiftool / dotnet / youtube-transcript 的 node_modules / osint 依赖 / playwright / agent-reach / ChatTrace / TTS 端点 | 全是 info，不阻断，不装 |
-| O | **系统环境** | Defender / w32time / 中文字体 / LongPaths / 磁盘余量 | 只报（时间偏移会让 HTTPS 证书校验失败） |
-| P | **环境完整性与迁移** | 端口 / 单实例 / 根证书 CA / 工作区 ACL / DSH_WE_DATA_DIR / AGENTS.md / 自启 vbs | 只报——迁移时会带毒的东西 |
-
-## 哪些是真装，哪些只报告
-
-`bootstrap.ps1 -Apply` 真会装的，就这些：
-
-```
-Node · Python · Git（可选）· pnpm（npm -g）· 7-Zip（+PATH）· ffmpeg · yt-dlp · ImageMagick · Chrome
-rg · jq · exiftool · dotnet（winget）· puppeteer（工作区里 npm i）
-pip（系统 python）：pillow · pyyaml · frida · frida-tools · wechat 取证包
-pip（DSH 自带 python）：numpy · pandas · openpyxl · pillow · lxml
-G2 修复（-RepairG2 / -Apply）：dsh-compaction-basic junction · 4 个手工包拷贝
-                                  · 本地插件按清单拷（作者机 4 个） · .credentials.yaml 注释模板
-```
-
-单点自动改的，就这几处：
-
-```
-PATH 缺项追加（先备份） · 执行策略 Restricted|AllSigned → CurrentUser RemoteSigned
--WithProxy 写启动器 + Run 键 · -WithScheduledTasks 注册 DSH-DialogArchive
-```
-
-其余只报告：ffprobe（随 ffmpeg 装，缺了提示重装 Gyan.FFmpeg）/ curl.exe 与 winget 本体 /
-G 段 DSH 本体 / N / O / P / 拿不到源的 G2 件。
-G2 里「手工包 + 本地插件清单 + 凭据模板」会修，win-bash payload、soul schema、宿主缺失仍然只提示。
-`verify.mjs` 一个字节都不改系统——它只写一个临时探针文件试可写性，然后删掉。
-
-## 换机最容易漏的（G2 段专门查这些）
-
-这些不是「功能缺失」，是**加载期直接 throw**，DSH 起来就是三个预设全挂。
-`verify.mjs` 只读查这一段，`bootstrap.ps1` 的 G2 段带修复（`-RepairG2`，`-Apply` 隐含）。
-**修的前提是源文件在**：宿主的 `resources\app\dsh\node_modules` 和 `~/.dsh/plugins` 得先拷过来，缺源只报红。
-
-1. **`@deepseek-ai/dsh-compaction-basic` 的版本必须和宿主那份一致**。
-   不一致 `compactNow` 可能就没了。junction 指向宿主是最稳的形态（实测 `isSymbolicLink() = true`
-   → `C:\Software\DSH\resources\app\dsh\node_modules\@deepseek-ai\dsh-compaction-basic`），
-   但**目录拷贝也能跑**，所以脚本只把「版本不一致」判红、把「不是 junction」记成 info。
-   新机跑 `pnpm install` 造不出这个 junction，而多个预设都挂了某个插件的压缩后端。
-2. **profile 里 `@deepseek-ai/` 下 5 个包全是手工放的**（cosmokit / dsh-compaction / dsh-compaction-basic /
-   dsh-compaction-tool-result-pruner / schemastery），不在 `dependencies` 里，`pnpm install` 不会补。
-3. **本地插件是拷贝不是符号链接**（`lstat().isSymbolicLink() = false`；清单在 manifest.g2.localPlugins，作者机 4 个，公开仓库默认留空需自填）。
-   改源码不生效要重装；反过来，只拷 `~/.dsh/` 不带 `node_modules` 时四个全缺。
-4. **会改宿主文件的插件要能写宿主安装目录**。装在 Program Files 且非管理员时，
-   补丁一条都落不下去。
-5. **用 SQLite 的插件有 schema 版本硬门**。库里 `PRAGMA user_version` 高于插件支持的值会直接 throw。
-
-静默哑掉（不报错，功能没了）：WorkBuddy App 未登录、ffmpeg 缺失（WE 抽帧）、
-WE 本体未装（空列表）、`OPENCODE_GO_API_KEY` 没设、PS 5.1 被卸（toast 失败）、
-TTS 外网 WSS 不通、bridge-next 的 uv/15 个 pip 包缺。
-
-## 它不解决什么
-
-- **不装 DSH 本体**。官方安装器的事，装完再跑这个。
-- **不建 `~/.dsh` 目录树**。profile、插件都是拷过来的，缺了脚本只报红；唯一往里写的是
-  已存在目录里的 `.credentials.yaml` 注释模板。
-- **不拷工作区目录和 `profiles\desktop\node_modules`**。手工搬，漏了就是三个预设全挂。
-- **不填 `.credentials.yaml`**。缺文件时写一份**只有注释、没有任何值**的模板，key 得自己填。
-- **G2 修不了没有源的东西**。手工包要从宿主 `node_modules` 拷，本地插件要从 `~/.dsh/plugins` 拷；
- 源不在就只报红。win-bash payload 只给指引，soul schema 只读不动数据。
-- **有些缺项只报告**：G 段 DSH 本体、ffprobe（随 ffmpeg 装，缺了只提示重装）、
-  curl.exe / winget 本体、N/O/P 三段、拿不到源的 G2 修复件。
-- **PATH 缺项只补不删；重复项自动去重**（`-Apply`/`-DedupPath`，先备份 path-dedup-*.txt）。
-- **不动 `~/.dsh\storages`、`~/.dsh\sessions`**。宿主数据，只读。
-- **不改系统代理**。实测鲜牛等加速器会抢 `ProxyEnable`（改成 1 后 500ms 内被压回 0），
-  所以只给 DSH 单独挂代理启动器，不碰全局。
-- **不装 MSYS 缺失的 which/df/du**。Git Bash 精简版的天生缺口，用替代命令。
-
-## 这台机器实测的环境缺口（2026-11-18）
-
-| 项 | 状态 | 处理 |
-| --- | --- | --- |
-| Node v24.22.1 / DSH 自带 24.21.0 | ✅ | — |
-| Python 3.12.10（系统）/ 3.12.14（DSH 自带） | ✅ | 两套包不同，要分开查 |
-| pnpm | ✅ DSH 自带 11.28.5 | 系统没有不算缺口 |
-| 7-Zip 26.03 | ⚠️ 装了但不在 PATH | 已补（`Add-PathEntry`） |
-| ffmpeg / ffprobe | ✅ | — |
-| yt-dlp | ❌ 原本没有 | 已 pip 装 |
-| frida | ❌ 原本没有 | 手工装 17.27.0；脚本现在可 pip 自动装（frida + frida-tools） |
-| ImageMagick | ❌ 没有，且 `convert` 撞系统磁盘工具 | 未装；脚本现在可 winget 自动装（用 `magick` 调） |
-| `which` `df` `du` `od` `sha256sum` `stat` `wget` | ❌ MSYS bash 没有 | 不装，用替代命令（rg / jq 已由脚本 winget 自动装） |
-| PATH 重复项 | ⚠️ DSH cli bin 出现两次 | -Apply 自动去重（备份 path-dedup-*.txt）；当时是手工清的 |
-| 控制台代码页 | 936（GBK） | 不影响功能，脚本零非 ASCII |
-
-## 踩过的坑（脚本里都处理了）
-
-1. **`$args` 是 PowerShell 自动变量** —— 当函数参数名用，`& $exe $args` 变数组展开，node/python/curl 全误报「not found」。
-2. **`curl` 在 PS 5.1 里是 `Invoke-WebRequest` 的别名** —— 必须写 `curl.exe`。
-3. **中文字面量在 `-File` 模式下会乱码** —— 含中文的路径被读成乱码。脚本里零非 ASCII，用 `[char]0x7A7A + [char]0x95F4` 码点拼。
-4. **`Get-Command python` 返回数组**（python 和 python3 两个）—— 必须 `Select-Object -First 1`。
-5. **`.cmd`/`.bat` 不能用 `execFileSync` 直调** —— Node 里要 `shell: true`。
-6. **`$env:TEMP` 在 `-File` 模式下可能是空的** —— 备份路径用固定位置。
-7. **MSYS bash 会把反斜杠吃掉** —— 传路径给 node 用正斜杠。
-8. **加速器会抢系统代理** —— 只给目标程序单独挂代理。
-9. **自启路径必须 ASCII** —— 注册表存中文路径会坏。
-10. **`-split` 只返回一条时是 String 不是数组** —— `($parts + $dir)` 做字符串拼接，整条 PATH 糊成 `C:\AAAC:\BBB`，且每跑一次更烂。必须 `@()` 包裹。
-11. **`Set-Content -Encoding ASCII` 写中文变 `?`** —— VBS 路径含中文就静默失效；编码必须 `-Encoding Unicode`（UTF-16LE），详见坑 18。
-12. **`-or $out` 会把报错当已装** —— Microsoft Store 的 python stub 退出码 9009、stderr 打 "Python was not found"，被当成 `[ OK ] python Python was not found...`。
-13. **`Get-ExecutionPolicy -Scope CurrentUser` 常是 `Undefined`** —— 要读生效值，否则 LocalMachine=Restricted 时报 OK 但实际全被挡。
-14. **`Test-PathEntry` 只查 User 会误报** —— 7-Zip 选 "for all users" 时只写机器级 PATH。
-15. **`convert` 在 Windows 上命中系统磁盘工具** —— ImageMagick 缺失时 `image_*.py` 会把图片参数喂给 `C:\Windows\system32\convert.exe`，不报错、跑错程序。必须查 `magick`。
-16. **DSH 自带 pnpm / python，系统没有不算缺口** —— 运行时在 `resources/runtime/primary-runtime/dependencies/`，`runtime.json` 写明版本和包清单。
-17. **`run()` 不能把「非零退出」当「没装」** —— 很多 CLI 的 `--version` 返回非 0；要区分 `ENOENT`（真没装）和「装了但报错」。
-
-## 换机完整流程
-
-```
-1. 官方安装器装 DSH 本体                       ← 阶段一，本技能不管
-2. 拷工作区目录和 ~/.dsh\ 过来（含 profiles/desktop/node_modules）
-3. bootstrap.ps1 -Check        看缺什么
-4. bootstrap.ps1 -Apply        装齐能装的 + 补 PATH 缺项 + 修 G2
-5. verify.mjs                  确认十八类（重点看 G2 和 P：G2 能修但要有源，P 只查）
-6. 重启 DSH（用生成的启动器）
-```
-
-⚠️ **第 2 步别漏 `profiles/desktop/node_modules`** —— 那 5 个 `@deepseek-ai` 手工包和本地插件（作者机清单里 4 个）
-都不在 `dependencies` 里，`pnpm install` 补不回来。漏了就是三个预设全挂。
-
-## 为什么引导层用 PowerShell 而不是 Node
-
-**鸡生蛋**：新机器没有 Node，Node 脚本跑不起来。
-PowerShell 5.1 是 Windows 10/11 自带的，所以引导层必须是它。
-装完 Node 之后，详细检查才交给 `verify.mjs`（中文报告、JSON 处理都方便得多）。
-
-## 怎么退
-
-脚本会写四类持久化改动，都能撤：
-
-| 改动 | 怎么撤 |
-|---|---|
-| 用户 PATH | 每次 `-Apply` 前备份到 `~/.dsh/path-backup-*.txt`，覆盖回去即可 |
-| `HKCU\...\Run\DSH` | `Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name DSH` |
-| 计划任务 `DSH-DialogArchive` | `Unregister-ScheduledTask -TaskName DSH-DialogArchive -Confirm:$false` |
-| G2 修复产物 | `profiles\desktop\node_modules` 下新建的 junction / 拷贝的包删掉即可；脚本只补缺，已有的一律跳过 |
-
-PATH 备份失败时脚本会**拒绝改动**（fail-closed），不会出现「以为备份了其实没有」。
-
-## 第二轮验证补的坑（18-24）
-
-18. **`-Encoding UTF8` 写的 .vbs 被 wscript 拒绝** —— PS 5.1 会写 BOM，而 WSH 只认 ANSI 或 UTF-16LE。实测 UTF8BOM 报「Microsoft VBScript 编译错误: 无效字符」，必须用 `-Encoding Unicode`。
-19. **`fs.accessSync(W_OK)` 在 Windows 上不查 ACL** —— 它只读只读属性位，`C:/Program Files/WindowsApps` 也返回 WRITABLE。判断可写必须实际写一个临时文件再删。
-20. **`Get-ExecutionPolicy` 在带 `-ExecutionPolicy Bypass` 的进程里永远返回 Bypass** —— Process 作用域优先级最高，这条检查会永远通过。要读注册表里的持久化值。
-21. **junction 不是硬要求** —— `compaction.js` 只要求「能解析到 + compactNow 是函数」，同版本目录拷贝也能跑。真正的判据是**版本与宿主一致**。
-22. **profile 目录名必须匹配 `^[a-zA-Z0-9_-]{1,80}$`** —— 叫「工作」之类部分插件加载即 throw。
-23. **win-bash 自带 16 MB MSYS payload** —— 挂载前校验 `checksums.sha256`，不一致直接拒绝挂载。它是工作区主力 shell，挂了是断手断脚。缓存目录 `~/.dsh/win-bash` 必须可写。
-24. **bridge-next 用包内自带的 uv**（`@dataiku/uv-win32-x64`），系统 PATH 有没有不是关键。
-
-## 参数速查（2026-11-19 补）
+## 参数速查
 
 ### bootstrap.ps1
 
-| 参数 | 干什么 |
+| 参数 | 作用 |
 |---|---|
-| `-Check` | 只探测，不改任何东西（默认） |
-| `-Apply` | 装缺失的 + 配 PATH（隐含 `-RepairG2`） |
-| `-RepairG2` | 只修插件加载前置：5 个手工包 / junction / 本地插件按清单（作者机 4 个）/ 凭据模板 |
-| `-WithProxy` | 额外生成代理启动器 + 开机自启（需配 `-Apply`） |
-| `-WithScheduledTasks` | 额外注册对话存档计划任务 |
-| `-DedupPath` | 真去重用户 PATH（之前只报告不去重，现在是真做） |
-| `-ExportInventory` | 导出换机清单（winget export + 两套 pip + npm）到 `~/.dsh/inventory-*.json` |
-| `-Profile Core\|Dsh` | 模块档：Core 跳过 DSH 段（0/G/G2/H/L），Dsh 全跑。默认自动探测 |
-| `-Workspace <路径>` | 指定工作区，优先级：参数 > `DSH_WORKSPACE` > manifest > 默认 |
-| `-WingetTimeoutSec <秒>` | 单个 winget 安装的超时秒数（默认 600；≤0 按 600 处理）。超时强杀 winget 并记警告继续 |
+| `-Check` | 只探测，不写入（默认；`-ExportInventory` 会额外写清单） |
+| `-DryRun` | 按 `-Apply` 逻辑走，每个写动作只打印 `plan:`；仍会探测已安装工具 |
+| `-Apply` | 装缺失工具、补/去重 PATH、修复 G2（隐含 `-RepairG2`） |
+| `-RepairG2` | 只修插件加载前置：5 个手工包、junction、按 `manifest.g2.localPlugins` 拷本地插件、凭据注释模板 |
+| `-WithProxy` | 需配合 `-Apply`：生成代理启动器 vbs 并写 HKCU Run 项 |
+| `-WithScheduledTasks` | 需配合 `-Apply`：注册对话存档计划任务 |
+| `-DedupPath` | 用户 PATH 去重（先备份） |
+| `-ExportInventory` / `-InventoryPath <目录>` | 导出换机清单到 `~/.dsh`（或指定目录） |
+| `-Profile Core\|Dsh` | 覆盖档位自动探测 |
+| `-Workspace <路径>` | 指定工作区：参数 > `DSH_WORKSPACE` > `manifest.workspace.default`（公开库为空） > 内置 `C:\DSH空间` |
+| `-WingetTimeoutSec <秒>` | 单个 winget 安装的超时（默认 600；≤0 按 600）；超时强杀并记警告后继续 |
 
-退出码：`0` 全过 / `1` 有硬缺口 / `2` 仅提醒（与 `verify.mjs` 一致）。
+退出码：`0` 全过 / `1` 硬缺口 / `2` 仅有提醒。
 
 ### verify.mjs
 
-| 参数 | 干什么 |
+| 参数 | 作用 |
 |---|---|
-| （无） | 18 类全跑，约 12~15 秒（视 M 段负载） |
-| `--only=A,G2` | 只跑指定段（点名即跑，不受模块过滤影响） |
-| `--profile=core\|dsh` | 模块档：core 通用换机内核 / dsh 含 DSH 专属段。默认自动探测，见 README「两种用法」 |
-| `--no-selfcheck` | 跳过 M 段（dsh-selfcheck 数秒，负载高时 ~9 秒），降到约 5~8 秒 |
+| （无） | 按档位跑全部启用段，输出中文报告 |
+| `--only=A,G2` | 只跑指定段（点名即跑，不受档位过滤；未知段名退出 64） |
+| `--profile=core\|dsh` | 覆盖档位 |
+| `--no-selfcheck` | 跳过 M 段 selfcheck |
+| `--json` / `--jsonl` | 机器可读输出；`counts` 为 `hard` / `soft` |
 
-退出码：`0` 全过 / `1` 有硬缺口 / `2` 仅提醒 / `64` 未知段名。
+## 18 段检查
 
-### 耗时构成（本机实测）
+`config/manifest.json` 的 `categories` 是分段与顺序的唯一来源。下表描述脚本实际行为（core / dsh 归属见「档」列；`-Apply` 动作以「自动修复」为准）。
 
-```
-17 段并行        5~8s
-M 段 selfcheck   数秒（高负载 ~9s）   <- 大头，是 dsh-selfcheck 自己的成本
-全量            12~15s
-```
+| 段 | 档 | 查什么 | 缺失时行为 |
+|---|---|---|---|
+| 00 人工前置 | dsh | DSH 本体、`~/.dsh`、工作区（`.agents\skills`、`knowledge\persona`）、凭据至少一个 required key 有赋值、工作区显式配置 | 只检查、只引导，blocking 项计硬缺口；不做阶段一 |
+| A 核心运行时 | core | Node 24+、Python 3.12+、Git、`curl.exe`、winget、pnpm（PATH 或 DSH 自带）、rg、jq | winget 装 Node/Python/Git、rg/jq（C 段执行）；pnpm 无可用自带解析且有 npm 时 `npm i -g`；已装旧版只报告；curl.exe、winget 本体只报告 |
+| B 归档工具 | core | 7-Zip 及 PATH（用户级/系统级） | winget 安装；装了不在 PATH 则追加（先备份，失败不写） |
+| C 媒体工具 | core | ffmpeg、ffprobe、yt-dlp、`magick` | winget 装 ffmpeg、yt-dlp、ImageMagick；ffprobe 缺了给 Gyan.FFmpeg 重装提示；用 `magick` 调用 |
+| D 浏览器自动化 | core | Chrome、puppeteer（`_tools/browser/node_modules`） | winget 装 Chrome；仅当 `_tools\browser` 存在且有可用 npm 时在该目录 `npm i` 装 puppeteer，目录不存在给警告 |
+| E 逆向工具 | core | `frida` | 用系统 Python 的 pip 装 `frida` + `frida-tools` 后复测 |
+| F Python 包 | core | `manifest.pythonPackages.system`（系统 Python）与 `.dshBundled`（仅 DSH 档的 DSH 自带 Python） | 用 pip 分别补两套解释器的缺失包 |
+| G DSH 本体 | dsh | 宿主 exe、解包树与版本、`~/.dsh`、profile bundles、凭据文件是否存在、CLI shim 是否在用户 PATH | 只报告 |
+| G2 插件加载前置 | dsh | 5 个 `@deepseek-ai` 手工包（`dsh-compaction-basic` 需可解析且版本与宿主一致；junction 优先，同版本拷贝也可运行）、本地插件清单、profile bundles、`node:sqlite`、宿主可写性、win-bash payload 与缓存可写性、uv、Steam、profile 名、PowerShell 5.1 | 见「自动修复与环境限制」；缺源或 profile `node_modules` 缺失时只报告 |
+| H 工作区 | dsh | 7 个目录（`tools`、`_tools`、`knowledge`、`reports`、`对话存档`、`_diag`、`archives`）、persona 四件套、`.agents/skills`、`_tools/pyb.cmd` 与 `pys.cmd`、写死的用户目录是否匹配当前用户 | 工作区存在时 `-Apply` 补建缺失目录；其余只报告 |
+| I 系统配置 | core | Windows build ≥ 17763、持久化有效执行策略、用户 PATH 重复项、DSH 计划任务及其动作文件（bootstrap 另查代码页） | `-Apply`：Restricted/AllSigned → CurrentUser RemoteSigned；用户 PATH 去重（先备份，可用 `-DedupPath`）；计划任务仅 `-WithScheduledTasks` 时注册；代码页只提示 |
+| J 网络 | core | 本地 `127.0.0.1:7897` 是否监听 | 只提示 |
+| K 代理与自启 | core | `~/.dsh/start-dsh-proxy.vbs` 与 HKCU Run 项 `DSH` | `-WithProxy` + `-Apply` 时生成（vbs 为 UTF-16LE）并写 Run 项 |
+| L 脚本可跑性 | dsh | 工作区 `tools/` 下 4 个脚本逐个 node 运行；MCP `initialize` 握手 | 报告失败项与输出摘要 |
+| M 总检 | dsh | 运行 `dsh-selfcheck`，以退出码判断（`0` 才算过） | 只报告；`--no-selfcheck` 跳过 |
+| N 技能级可选依赖 | core | exiftool、dotnet、`video-transcript-downloader` 的 node_modules、OSINT 依赖、Playwright 浏览器、agent-reach；DSH 档另查 `DSH_SOUL_DATABASE`、ChatTrace、TTS 端点 | 全为 `info`，不阻断、不修复；bootstrap 在 C 段用 winget 装 exiftool、dotnet |
+| O 系统环境 | core | Defender 实时防护与排除项、w32time、`msyh.ttc`、LongPathsEnabled、C: 剩余空间（≥20 GB 通过，10–20 GB 提醒，<10 GB 硬缺口） | 只报告 |
+| P 环境完整性与迁移 | core | 本地 LISTENING 端口、DSH 进程数（单实例）、非主流根证书、工作区 ACL（拒绝写入项与完整性标签）、工作区实写测试；DSH 档另查 `DSH_WE_DATA_DIR`、AGENTS.md 与 persona 源时间、Run 项启动器 | 只报告；实写探针会创建后删除 |
 
-## 测试与 CI
+## 自动修复与写入范围
 
-```bash
-cd .agents/skills/win-env-bootstrap
-node --test "tests/**/*.test.mjs"     # 133 个 node 契约测试
-powershell -Command "Import-Module Pester -MinimumVersion 5.0; Invoke-Pester -Path tests-ps"   # 30 个 Pester（bootstrap 函数直测 + 幂等收敛 + tweaks 探针）
-powershell -File scripts/smoke.ps1    # 一键冒烟
-```
+`bootstrap.ps1 -Apply` 会安装的工具（以 `manifest.json` 为准）：Node、Python、Git、7-Zip、ffmpeg、yt-dlp、ImageMagick、Chrome、pnpm（无自带解析时 `npm i -g`）、rg、jq、exiftool、dotnet；puppeteer 仅在 `_tools\browser` 存在时安装。系统 Python 包：`pillow`、`pyyaml`、`frida`、`frida-tools`、`pycryptodome`、`pycryptodomex`、`zstandard`、`silk-python`；DSH 自带 Python 包：`numpy`、`pandas`、`openpyxl`、`pillow`、`lxml`（仅 DSH 档）。
 
-⚠️ **Node 22+ 把 `--test` 的位置参数当 glob**，写 `node --test tests/` 会报
-`Could not find 'tests'`，必须用 `node --test "tests/**/*.test.mjs"`。
+G2 修复（`-RepairG2`，`-Apply` 隐含）：从宿主 `node_modules` 拷缺失的 5 个手工包；`dsh-compaction-basic` 缺失且源存在时建 junction；已存在但不是 junction 的 `dsh-compaction-basic` 会重新链接并保留 `.bak`（这是「只补缺」的例外）；按 `manifest.g2.localPlugins` 从 `~/.dsh/plugins` 拷本地插件（公开库清单默认空）；`.credentials.yaml` 缺失且 `~/.dsh` 存在时写仅注释模板；win-bash、soul schema、宿主缺失只提示。
 
-133 个 node 测试 + 30 个 Pester 每个都钉住一个真实发生过的 bug（`-split` 标量陷阱、VBS 编码、
-执行策略空值、Store python 桩、版本号浮点解析、manifest 与 checks 同序、退出码契约、幂等收敛）。
-Pester 走 PS parser 抽函数直测，不跑脚本主体；测试文件必须带 UTF-8 BOM（锚点钉着）。
+其他写入与回退：
 
-## 首次使用：指定工作区
+| 写入 | 触发 | 备份/回退 |
+|---|---|---|
+| 用户 PATH 追加 | `-Apply` 补 PATH | 写前备份到 `~/.dsh/path-backup-<时间戳>.txt`（保留最新 10 份）；备份失败则不写 |
+| 用户 PATH 去重 | `-Apply` / `-DedupPath` | 写前备份到 `~/.dsh/path-dedup-<时间戳>.txt`（保留最新 10 份）；备份失败则不写 |
+| 执行策略 CurrentUser | `-Apply` 且有效值 Restricted/AllSigned | 改为 RemoteSigned |
+| 缺失工作区目录 | `-Apply` 且工作区存在 | 手动删除新建目录 |
+| G2 修复产物 | `-Apply` / `-RepairG2` | 结束时打印变更清单与回滚命令；通常删新建 junction/拷贝包或还原 `.bak` |
+| 代理 vbs + Run 项 `DSH` | `-Apply -WithProxy` | 删除 Run 项和 vbs |
+| 计划任务 | `-Apply -WithScheduledTasks` | `Unregister-ScheduledTask -TaskName <任务名> -Confirm:$false` |
+| 清单导出 | `-ExportInventory` | 写到 `~/.dsh/inventory-<时间戳>.json` 与 `-winget.json` |
 
-公开仓库里**不写死任何人的工作区路径**。第一次跑之前，用下面任一方式告诉它工作区在哪：
+`verify.mjs` 只写可写性探针（`g2-plugin-prereq.js` 在宿主应用目录和 `~/.dsh/win-bash`，必要时先创建该目录；`p-integrity-migration.js` 在工作区），均删除。
+
+`-Check` 只探测；`-DryRun` 走 `-Apply` 判断逻辑但所有写入改为打印 `plan:`；`-ExportInventory` 额外写清单。
+
+## 系统调优（tweaks，可选）
+
+清单在 `manifest.tweaks[]`：`longpaths`（管理员）、`power-highperf`、`gamebar-off`、`defender-exclusions`（管理员）、`hiberfil-off`（管理员）。回退是固定反向操作（如长路径设回 0、电源计划切回平衡 GUID `381b4222-f694-41f0-9685-ff5bb260df2e`、休眠 `powercfg /hibernate on`），不是快照还原。`tweaks.ps1 -List` 仅探测；`-Apply <id|all>` / `-Revert <id|all>`；未知 id 退出 64，失败退出 1；未知状态报 `unknown`。
 
 ```powershell
-# 方式一：环境变量（推荐，一次设好）
-[Environment]::SetEnvironmentVariable('DSH_WORKSPACE', 'D:\你的工作区', 'User')
-
-# 方式二：每次传参
-.\scripts\bootstrap.ps1 -Check -Workspace 'D:\你的工作区'
+powershell -NoProfile -ExecutionPolicy Bypass -File <技能目录>\scripts\tweaks.ps1 -List
+powershell -NoProfile -ExecutionPolicy Bypass -File <技能目录>\scripts\tweaks.ps1 -Apply gamebar-off
+powershell -NoProfile -ExecutionPolicy Bypass -File <技能目录>\scripts\tweaks.ps1 -Revert gamebar-off
 ```
 
-优先级：`-Workspace` 参数 > `DSH_WORKSPACE` 环境变量 > `config/manifest.json` 的 `workspace.default`。
+## DSH 用户两阶段与换机流程
 
-没设的话 H 段会报「工作区不存在」——这是提示，不是 bug。
+| 阶段 | 谁做 | 内容 |
+|---|---|---|
+| 一（人工前置） | 人 + 官方安装器 | 装 DSH 本体；拷 `~/.dsh\`（含 `profiles\desktop\node_modules`）；拷工作区（含 `.agents\skills`、`knowledge\persona`）；填 `.credentials.yaml`；显式设工作区 |
+| 二（本工具） | `bootstrap.ps1` + `verify.mjs` | 装公开工具、补 PATH、修 G2、跑 18 段自检 |
 
-## MCP：让 agent 自己发现工具
+换机步骤：1）官方安装器装 DSH；2）拷工作区与 `~/.dsh\`（**别漏 `profiles\desktop\node_modules`**，5 个手工包与本地插件 `pnpm install` 补不回来）；3）`bootstrap.ps1 -Check` / `-DryRun` / `-Apply`；4）重开终端，`node scripts/verify.mjs`；5）按报告补齐 `00`/`G`/`H` 中无法自动处理的缺口。
 
-`scripts/mcp/server.mjs` 是个 stdio MCP server，**只读**，不安装、不改 PATH。
+## G2 加载期风险（修不了就没有源）
+
+这些不是「功能缺失」，是加载期直接 `throw`，DSH 起来多个预设一起挂：
+
+1. `@deepseek-ai/dsh-compaction-basic` 版本必须与宿主一致；不一致可能导致 `compactNow` 缺失（判红）。junction 最稳，同版本目录拷贝也能运行（不是 junction 记 info）。
+2. profile 的 `@deepseek-ai/` 下 5 个包是手工放的（cosmokit、dsh-compaction、dsh-compaction-basic、dsh-compaction-tool-result-pruner、schemastery），不在 dependencies 里。
+3. 本地插件是拷贝不是符号链接（清单 `manifest.g2.localPlugins`，作者机 4 个，公开库默认留空）；只拷 `~/.dsh` 不带 `node_modules` 会缺。
+4. 会改宿主文件的插件需要能写宿主安装目录；Program Files 下非管理员无法落补丁。
+5. 用 SQLite 的插件有 schema 版本硬门；`user_version` 高于插件支持值会 throw。
+6. 修复源要求：宿主 `resources\app\dsh\node_modules` 与 `~/.dsh/plugins` 必须先从旧机拷来。
+
+## 也是静默失败的依赖（不报错、功能没了）
+
+WorkBuddy App 未登录、ffmpeg 缺失（WE 抽帧）、WE 本体未装（空列表）、`OPENCODE_GO_API_KEY` 未设、PowerShell 5.1 被卸（toast 失败）、TTS 外网 WSS 不通、bridge-next 的 uv 或 15 个 pip 包缺失。
+
+静默失败相关判断在 verify 中的归属：WorkBuddy 登录、ffmpeg、WE 本体、`OPENCODE_GO_API_KEY` 等属于 DSH 侧 L/M/N/P 的用户环境项，报告里按对应段查看，不在安装段自动修复。
+
+## 踩过的坑（脚本已处理，修改代码前先看）
+
+1. `$args` 是 PowerShell 自动变量——当函数参数名会破坏 `& $exe $args`。
+2. `curl` 在 PS 5.1 是 `Invoke-WebRequest` 别名——必须写 `curl.exe`。
+3. 中文字面量在 `-File` 模式下乱码——`bootstrap.ps1` 保持纯 ASCII，用码点拼中文。
+4. `Get-Command python` 可能返回数组——取第一项。
+5. `.cmd` / `.bat` 不能用 `execFileSync` 直接调用——Node 需要 `shell: true`。
+6. `$env:TEMP` 在 `-File` 模式下可能为空——备份用固定位置。
+7. MSYS bash 会吃反斜杠——传路径给 node 用正斜杠。
+8. 加速器会抢系统代理——只给目标程序单独挂代理。
+9. 自启路径必须 ASCII——注册表里的中文路径可能失效。
+10. `-split` 只返回一条时是 String 不是数组——`($parts + $dir)` 会糊成一整条 PATH，必须 `@()` 包裹。
+11. `Set-Content -Encoding ASCII` 写中文变 `?`——VBS 路径含中文会静默失效。
+12. `-or $out` 会把报错当已装——Store 的 python 桩退出码 9009 被误判为已装。
+13. `Get-ExecutionPolicy -Scope CurrentUser` 常是 `Undefined`——要读持久化的生效值。
+14. 只查用户 PATH 会误报——7-Zip 选「所有用户」时只写机器级 PATH。
+15. `convert` 在 Windows 命中系统磁盘工具——ImageMagick 必须查 `magick`。
+16. DSH 自带 pnpm / python，系统里没有不算缺口——运行时在 `resources/runtime/primary-runtime/dependencies/`。
+17. `run()` 不能把非零退出当没装——很多 CLI 的 `--version` 返回非 0。
+18. `-Encoding UTF8` 写的 `.vbs` 带 BOM，wscript 报无效字符——必须 `-Encoding Unicode`（UTF-16LE）。
+19. `fs.accessSync(W_OK)` 在 Windows 不查 ACL——可写性必须实写临时文件再删。
+20. 带 `-ExecutionPolicy Bypass` 的进程里 `Get-ExecutionPolicy` 永远返回 Bypass——要读注册表中的持久化值。
+21. junction 不是硬要求——判据是版本与宿主一致且可解析、`compactNow` 是函数。
+22. profile 目录名必须匹配 `^[a-zA-Z0-9_-]{1,80}$`——「工作」之类的名字可能让插件加载 throw。
+23. win-bash payload 自带约 16 MB MSYS 文件——挂载前校验 `checksums.sha256`；缓存目录 `~/.dsh/win-bash` 必须可写。
+24. bridge-next 使用包内自带的 uv（`@dataiku/uv-win32-x64`），系统 PATH 有无不是关键。
+25. 2026-12-17：winget 可能长时间挂起——`-WingetTimeoutSec` 用 `Start-Process` + `WaitForExit(ms)` 超时强杀并继续；安装后不能只看退出码，要复测命令能否解析。
+26. 2026-12-17：试运行/检查顺序必须早于副作用定义——`-DryRun` 生效前须先确定 `$doApply` 与 `$doG2`。
+
+## 工作区、环境变量与清单导出
+
+- 工作区解析顺序（两套实现保持一致）：`-Workspace`（仅 bootstrap） > `DSH_WORKSPACE` > `manifest.workspace.default`（公开库为空） > 内置 `C:\DSH空间`。`verify.mjs` 不支持 `-Workspace` 参数。
+- `DSH_HOME` 覆盖 `~/.dsh`；枚举/裸机模拟可用这两个环境变量。
+- `-ExportInventory` 导出 winget export、两套 pip list、npm 全局包到 `~/.dsh/inventory-<时间戳>.json` 和 `inventory-<时间戳>-winget.json`；`-InventoryPath` 改目录；调用前预探测未实现，异常由 try/catch 兜底。
+- `-Check` / `-Apply` 开头探测挂起重启（PendingFileRenameOperations / CBS / Windows Update），有则提示重启后重跑。
+
+## MCP（只读）
+
+`scripts/mcp/server.mjs` 是 stdio MCP server，只读，不安装、不改 PATH、写操作未实现。
 
 | 工具 | 作用 |
 |---|---|
 | `env_status` | 全量体检结果（等价 `verify.mjs --json`），18 段逐条状态 |
-| `tool_discover` | 按 capability 查工具，如 `media:probe` → ffprobe，含消费方与缺失后果 |
-| `tool_resolve` | 工具名 → 绝对路径 + 版本 + 是否在 PATH + 安装提示 |
+| `tool_discover` | 按 capability 查工具（如 `media:probe` → ffprobe），含消费方与缺失后果 |
+| `tool_resolve` | 工具名 → 绝对路径、版本、是否在 PATH、安装提示 |
 
-注册（profile 的 `cordis.patch.yml`）：
+注册示例（profile 的 `cordis.patch.yml`）：
 
 ```yaml
 - id: mcp
@@ -316,22 +216,35 @@ Pester 走 PS parser 抽函数直测，不跑脚本主体；测试文件必须�
         args: ['<workspace>/.agents/skills/win-env-bootstrap/scripts/mcp/server.mjs']
 ```
 
-或直接命令行验证：
+或命令行验证：
 
 ```bash
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | node scripts/mcp/server.mjs
 ```
 
-## 十八类（含 00 人工前置）
+## 首次使用：指定工作区
 
-`00` 段是新加的：**阶段一四件事脚本从不做，但缺了新电脑就跑不起来**。
-它会明确告诉你还差哪几步、每步怎么做，而不是让你从十几条警告里自己推断。
+```powershell
+# 环境变量（推荐，一次设好）
+[Environment]::SetEnvironmentVariable('DSH_WORKSPACE', 'D:\你的工作区', 'User')
+# 或每次传参
+.\scripts\bootstrap.ps1 -Check -Workspace 'D:\你的工作区'
+```
 
-## 环境变量
+未配置时回落到 `C:\DSH空间`；路径不存在时 H 段报告「工作区不存在: …」。`00` 段把未显式配置视为缺口（内置兜底不算）。
 
-| 变量 | 作用 |
-|---|---|
-| `DSH_WORKSPACE` | 工作区路径（bootstrap 与 verify 都认） |
-| `DSH_HOME` | `~/.dsh` 的替代路径（换用户名 / 裸机模拟用） |
+## 作为技能安装与测试
 
-都没设时回落到 `manifest.workspace.default` 和 `os.homedir()/.dsh`。
+放入 `<workspace>\.agents\skills\win-env-bootstrap\`；DSH 以及兼容 `SKILL.md` frontmatter 的 agent 框架会识别。直接运行 `scripts\` 下的脚本也具有完整功能。
+
+```bash
+node --test "tests/**/*.test.mjs"     # 134 个 node 契约测试
+# Pester ≥ 5（CI 安装并运行；本机 Pester 3.4.0 不满足）
+powershell -File scripts/smoke.ps1    # 一键冒烟：node --check + PowerShell Parser + node --test + verify 快段
+```
+
+CI 在 windows-2022 与 windows-latest 上运行上述测试与语法校验、`bootstrap.ps1 -Check` 退出码断言、`smoke.ps1`；**不运行 `-Apply`**。
+
+## 维护指引
+
+改代码前读 [MAINTAINING.md](MAINTAINING.md)：`bootstrap.ps1` 纯 ASCII 无 BOM；判据必须能跑红；改动走「改 → 测试/验证 → 提交」；测试文件需 UTF-8 BOM；`verify` 与 `bootstrap` 的工作区解析必须同序。`tests-ps` 30 例由 CI 跑 Pester ≥5。

@@ -1,267 +1,251 @@
 # win-env-bootstrap
 
-**A generic Windows machine-migration kernel + an optional DSH-specific layer: install the public toolchain + an 18-section self-check.**
+**Windows machine-migration environment bootstrap: install common public tools, check environment gaps, and repair what is safe to repair. `core` is the generic kernel; `dsh` is an optional DSH-specific layer.**
 
-> English · [中文](README.md)
-> 🔧 **Maintaining or modifying this?** Read [MAINTAINING.md](MAINTAINING.md) — file map, three hard rules, past traps, known gaps.
+> English · [中文](README.md) · Read [MAINTAINING.md](MAINTAINING.md) before maintaining or modifying this repository.
 
-A **machine-migration kernel** for a fresh Windows box: whatever can be auto-installed is installed
-via winget / pip; missing PATH entries are appended; everything else is report-only. 18 check
-sections, final report in Chinese. **The `core` profile has zero agent-framework dependencies** —
-use it with any stack; DSH (DeepSeek Harness) users get an extra layer on top (plugin load-prerequisite
-repairs, persona/skill-library checks, and more).
+## What this is
 
-## Two profiles (core / dsh)
+On a freshly installed or reinstalled Windows machine, this fetches the surrounding ring of public tools and runs a self-check: whatever can be installed with winget / pip / npm is installed, missing PATH entries are added, and everything else is reported. Checks cover 18 sections (including `00` manual prerequisites): runtimes, archive/media/browser/reverse-engineering tools, Python packages, system configuration, proxy/autostart, and migration integrity. DSH (DeepSeek Harness) users also get a DSH-specific layer (DSH host, plugin load prerequisites, workspace/persona/skills).
 
-| Profile | For | What runs |
+- The **bootstrap layer** is a PowerShell 5.1 script (a fresh machine has no Node, so the Node entry script cannot run yet).
+- The **detailed self-check** is `verify.mjs`; run it once Node is installed.
+- The **`core` profile** (A–F, I, J, K, N, O, P) has no agent-framework dependency and works for any user/stack.
+- The **`dsh` profile** adds `00`, `G`, `G2`, `H`, `L`, `M` on top of core: all 18 sections.
+
+## Scope: what it does and does not do
+
+**It does**
+
+- Install missing public tools via winget; install Python packages for both interpreters via pip from `manifest.pythonPackages`; run `npm i` for puppeteer inside an existing workspace `_tools\browser` directory (preconditions in the check table).
+- Add missing PATH entries and deduplicate the user PATH (backup first; if the backup fails, nothing is written).
+- Repair DSH plugin load prerequisites on request (`-RepairG2`, implied by `-Apply`).
+- Optionally generate a proxy launcher, register a scheduled task, and apply opt-in system tweaks.
+- Export a migration inventory and print a Chinese report or machine-readable `--json`.
+
+**It does not**
+
+- **Install the DSH app itself**, copy `~/.dsh`, copy the workspace, or copy `profiles\desktop\node_modules`; those are stage-one manual prerequisites (below).
+- **Fill credentials.** A missing `.credentials.yaml` gets a comment-only template. Host data directories (`~/.dsh/storages`, `~/.dsh/sessions`) are not touched.
+- **Change the system proxy**; it only offers per-app proxy launchers.
+- **Repair G2 without a source**: hand-placed packages come from the host `node_modules`, local plugins from `~/.dsh/plugins`; no source means report-only.
+- **Upgrade installed tools**: Node / Python present but below the required version is reported, not upgraded.
+- **Let `verify.mjs` install or repair anything.** It is read-only except for writability probe files (see "Write surface and rollback").
+- Install MSYS-missing `which` / `df` / `du`; change the system proxy; handle stage one.
+
+## Profiles: core and dsh
+
+| Profile | For | Sections run |
 |---|---|---|
-| **core (generic kernel)** | any machine migration, any agent/dev stack | A–F runtime/archive/media/browser/reverse/python, I system config, J network, K proxy & autostart, O system env, P migration integrity — Windows + winget/pip/npm only |
-| **dsh (specific layer)** | DSH users, on top of core | 00 manual prerequisites, G DSH host, G2 plugin load-prerequisite repair, H persona/skill library, L workspace scripts, M overall check, N skill-level deps |
+| **core** | Any migrating user, any agent/dev stack | A, B, C, D, E, F, I, J, K, N, O, P (12 sections) |
+| **dsh** | DSH users (core plus the DSH layer) | All 18: core's 12 + 00, G, G2, H, L, M |
 
-Default is **auto-detection**: if a DSH install or `~/.dsh` is found both profiles run, otherwise
-core only (skipped sections are noted in one line). Override with `verify.mjs --profile=core|dsh`
-or `bootstrap.ps1 -Profile Core|Dsh`.
+**Auto-detection**: if a DSH install root (`DSH_ROOT` or the default host location) or `~/.dsh` (`DSH_HOME`) is found, all 18 sections run; otherwise only the 12 core sections run. Skipped sections are noted in the report.
 
-## DSH users: two stages, who does what
+**Explicit selection**
+
+- `verify.mjs`: `--profile=core|dsh`, or `DSH_MODULES` (contains `dsh` → full; otherwise core; only when `--profile` is absent).
+- `bootstrap.ps1`: `-Profile Core|Dsh`; `DSH_MODULES=core` forces core, any other value falls back to auto-detection.
+- `verify.mjs --only=<id>`: named sections run regardless of profile filtering.
+
+## DSH users: who does what in the two stages
 
 | Stage | Who | What |
 |---|---|---|
-| **One (prerequisite)** | Human + official installer | Install the DSH host; copy the workspace and `~/.dsh\` (including `profiles\desktop\node_modules`); fill in `.credentials.yaml` |
-| **Two (this tool)** | `bootstrap.ps1` + `verify.mjs` | Install the public toolchain, append missing PATH entries, repair G2 plugin load prerequisites, run the 18-section self-check |
+| **One (manual prerequisite)** | Human + official installer | Install the DSH host; copy `~/.dsh\` (including `profiles\desktop\node_modules`); copy the workspace (with `.agents\skills`, `knowledge\persona`); fill `.credentials.yaml`; explicitly configure the workspace (`DSH_WORKSPACE` or `manifest.workspace.default`) |
+| **Two (this tool)** | `bootstrap.ps1`, `verify.mjs` | Install the public tools, fix PATH, repair G2 prerequisites, run the 18-section self-check |
 
-Without stage one the dsh profile just prints red lines — it does not replace stage one.
-**The core profile has no such prerequisite.**
-
-## The problem it solves
-
-Migrating machines is never about installing the app itself. It is the ring of public tools around it:
-
-- Wrong Node version (DSH needs 24+)
-- Python missing, or installed without its packages
-- 7-Zip installed **but not on PATH** (the classic trap)
-- PowerShell 5.1 mangling CJK paths
-- `curl` actually being an alias of Invoke-WebRequest
-- A VPN/accelerator silently stealing the system proxy
-- **The five hand-placed packages under the profile that `pnpm install` never restores** (dsh layer only)
-
-Every machine steps on these again. This tool freezes the fixes into two scripts.
-
-## What it does NOT do
-
-- **It does not install the DSH app itself.** That is the official installer's job; run this afterwards.
-- **It does not create the `~/.dsh` tree.** Profiles and plugins are copied over; missing things are reported red. The only write is a comment-only `.credentials.yaml` template inside an existing directory.
-- **It does not copy the workspace or `profiles\desktop\node_modules`.** Move those by hand.
-- **It does not fill `.credentials.yaml`.** When missing, it writes a **comments-only** template; you fill in the keys.
-- **G2 cannot repair what has no source.** Hand-placed packages are copied from the host `node_modules`, local plugins from `~/.dsh/plugins`; no source, red report only. The win-bash payload is guidance only; soul schemas are read-only.
-- **Some gaps are report-only**: the G DSH-host section, ffprobe (ships with ffmpeg; missing = reinstall hint), curl.exe / winget itself, the N/O/P sections, G2 repair items without a source. Everything else `-Apply` installs (see the table below).
-- **PATH entries are only appended, never pruned; duplicates are auto-deduped** (`-Apply` / `-DedupPath`, backed up to path-dedup-*.txt first).
-- **Host data is untouched** (`~/.dsh/storages`, `~/.dsh/sessions`).
-- **System proxy is never changed.** Only per-app proxy launchers are offered.
-- **MSYS-missing which/df/du are not installed.** Use the substitute commands.
-
-## Why the bootstrap layer is PowerShell
-
-**Chicken-and-egg**: a fresh machine has no Node, so Node scripts cannot run.
-
-PowerShell 5.1 ships with Windows 10/11, so the bootstrap layer must be it. Once Node is installed,
-the detailed checks hand over to verify.mjs.
+When stage one is incomplete, sections `00` and `G` report hard gaps, and G2 repairs may have no source. The `core` profile has no such prerequisite.
 
 ## Quick start
 
-Probe first (read-only), then decide what to install:
+From the repository (or extracted/skill) directory:
 
 ```powershell
-# 1. probe only, changes nothing
+# 1. probe only, writes nothing
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1 -Check
 
-# 1.5 change preview (optional): -DryRun walks the -Apply logic, every write prints "plan:" only
+# 1.5 preview: runs the -Apply decision logic, every write action prints "plan:"
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1 -DryRun
 
-# 2. install what is missing + fix PATH
+# 2. install what is missing, fix PATH, repair G2 (implies -RepairG2)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1 -Apply
 
-# 3. plus proxy launcher + autostart (optional)
+# 3. optional: proxy launcher + autostart
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1 -Apply -WithProxy
 
-# 4. plus the dialog-archive scheduled task (optional)
+# 4. optional: dialog-archive scheduled task
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1 -Apply -WithScheduledTasks
 
-# 5. system tweaks (optional, opt-in per item, fully revertible - see below)
+# 5. system tweaks (opt-in per item)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\tweaks.ps1 -List
 
-# 6. export a migration inventory (winget + both pips + npm -> ~/.dsh/inventory-*.json)
+# 6. export a migration inventory (winget export + both pip lists + global npm packages)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1 -ExportInventory
 ```
 
-After Node is in place, run the detailed self-check:
+Once Node is installed, run the detailed self-check:
 
 ```bash
 node scripts/verify.mjs
+node scripts/verify.mjs --json
 ```
 
-Exit codes: 0 all pass / 1 hard gaps / 2 runs fine but with warnings.
+**Exit codes** (shared by `bootstrap.ps1` and `verify.mjs`; `counts` in `--json`: `hard` / `soft`): `0` no hard gaps and no warnings; `1` at least one hard gap (`bad`); `2` no hard gap but warnings (`warn`); `verify.mjs --only=<unknown>` returns `64`. `tweaks.ps1` returns `64` for an unknown id and `1` on failed execution.
+
+**Parameters**
+
+| Script | Parameter | Meaning |
+|---|---|---|
+| `bootstrap.ps1` | `-Check` (default) | Probe only; writes nothing (except `-ExportInventory`) |
+| | `-DryRun` | Run the `-Apply` decision logic; every write action prints `plan:` instead. Still probes installed tools |
+| | `-Apply` | Install missing tools, fix/dedupe PATH, repair G2 |
+| | `-RepairG2` | Repair plugin load prerequisites only (implied by `-Apply`) |
+| | `-WithProxy` | With `-Apply`: write the proxy launcher vbs and the HKCU Run value |
+| | `-WithScheduledTasks` | With `-Apply`: register the dialog-archive scheduled task |
+| | `-DedupPath` | Deduplicate the user PATH (backup first) |
+| | `-ExportInventory` / `-InventoryPath <dir>` | Export inventory; default `%USERPROFILE%\.dsh` (directory handling follows the script logic) |
+| | `-Profile Core\|Dsh` | Override profile auto-detection |
+| | `-Workspace <path>` | Override workspace; precedence below |
+| | `-WingetTimeoutSec <seconds>` | Per-winget-install timeout (default 600; values ≤0 fall back to 600); on timeout winget is killed and a warning is recorded |
+| `verify.mjs` | (none) | Run every enabled section for the profile |
+| | `--only=A,G2` | Run only the named sections (comma-separated; unknown id exits 64) |
+| | `--profile=core\|dsh` | Override the profile |
+| | `--no-selfcheck` | Skip section M's selfcheck |
+| | `--json` / `--jsonl` | Machine-readable output |
 
 ## The 18 check sections
 
-`config/manifest.json`'s `categories` is the single source of truth; this table mirrors the one in [SKILL.md](SKILL.md) line by line. The "when missing" column describes what the scripts actually do.
+`config/manifest.json` `categories` is the single list of sections and their order; the table reflects what `scripts/checks/` actually does. `Profile` shows whether a section is core or DSH-only; the last column covers both `verify.mjs` reporting and `bootstrap.ps1 -Apply` behaviour.
 
-| Section | What it checks | When missing |
-|---|---|---|
-| 00 Manual prerequisites (stage one) | install DSH host / copy `~/.dsh` / copy workspace / fill credentials / set DSH_WORKSPACE | Report + guidance only — stage one is human work, the scripts never do it |
-| A Core runtimes | Node 24+ / Python 3.12+ / Git / curl.exe / winget / pnpm | winget installs Node, Python, Git; pnpm prefers the DSH-bundled one, then `npm i -g`; curl.exe / winget report only |
-| B Archive tools | 7-Zip + PATH presence (User and Machine) | winget install; appends to PATH when installed but not on PATH (backup first, never moves if backup fails) |
-| C Media tools | ffmpeg / ffprobe / yt-dlp / ImageMagick | winget for ffmpeg, yt-dlp, ImageMagick (invoke as `magick` — `convert` collides with a system tool); ffprobe ships with ffmpeg, reinstall Gyan.FFmpeg if it is missing |
-| D Browser automation | Chrome / puppeteer | Chrome via winget; puppeteer auto `npm i` inside `_tools\browser` (report-only when the directory is missing) |
-| E Reverse engineering (optional) | frida | pip-installs frida + frida-tools when missing, then re-probes |
-| F Python packages | system packages + wechat-forensics packages + DSH-bundled python core (lists come from `manifest.pythonPackages`) | pip-installs whatever is missing (two interpreters handled separately) |
-| G DSH host | host exe / unpacked tree / .dsh / profile bundles / credentials content / CLI shim | **Report only** — the official installer's job |
-| G2 Plugin load prerequisites | junction / hand-placed packages / local plugins / node:sqlite / host writability / profile name / win-bash / uv / Steam / PS 5.1 | **Repairs** (`-RepairG2`, implied by `-Apply`): copies the 5 hand-placed packages (`dsh-compaction-basic` becomes a junction), copies local plugins per the manifest's `g2.localPlugins` list (4 on the author's machine; empty by default in the public repo), writes a comment-only credentials template; win-bash payload, soul schema and missing host are report-only |
-| H Workspace | seven directories / persona set / skill library / pyb-pys hardcoding | `-Apply` creates missing directories; persona and skill library report-only |
-| I System config | duplicate PATH / effective execution policy / scheduled task actions / code page | Execution policy Restricted\|AllSigned auto-fixed to CurrentUser RemoteSigned; duplicate PATH entries auto-deduped (`-Apply`/`-DedupPath`, backed up to path-dedup-*.txt first); tasks registered only with `-WithScheduledTasks`; code page report-only |
-| J Network | local proxy port 7897 | Report only |
-| K Proxy & autostart | launcher vbs / Run key | Generated with `-WithProxy` |
-| L Script runnability | check-paths / check-skills / persona-lint / check-persona-context | Reports which one broke |
-| M Final check | runs `dsh-selfcheck`, judges by exit code not wording | Report only |
-| N Skill-level optional deps | exiftool / dotnet / youtube-transcript node_modules / osint deps / playwright / agent-reach / ChatTrace / TTS endpoint | All info-level, never blocking, never installed |
-| O System environment | Defender / w32time / CJK fonts / LongPaths / disk headroom | Report only |
-| P Integrity & migration | ports / single instance / root CA / workspace ACL / DSH_WE_DATA_DIR / AGENTS.md / autostart vbs | Report only |
-
-## What really gets installed
-
-`bootstrap.ps1 -Apply` really installs: Node, Python, Git (optional), pnpm (`npm -g`), 7-Zip (+PATH),
-ffmpeg, yt-dlp, ImageMagick, Chrome, rg, jq, exiftool, dotnet (winget); puppeteer (`npm i` in the workspace);
-pip packages for both interpreters (system python: pillow/pyyaml/frida/frida-tools/wechat-forensics packages;
-DSH-bundled python: numpy/pandas/openpyxl/pillow/lxml — the manifest's `pythonPackages` is the authority).
-
-Single-point auto-fixes: missing PATH entries (backup first), execution policy Restricted/AllSigned → CurrentUser RemoteSigned,
-`-WithProxy` writes the launcher + Run key, `-WithScheduledTasks` registers the task,
-and G2 repair (`-RepairG2`): junction for `dsh-compaction-basic`, copies of 4 hand-placed packages + 4 local plugins,
-comment-only credentials template. **Only gaps are filled; anything already present is skipped.**
-
-Everything else is report-only. `verify.mjs` never changes a byte of the system — it writes one temporary probe file to test writability, then deletes it.
-
-## The migration traps (the G2 section exists for these)
-
-These are not "missing features" — they **throw at load time** and DSH starts with all three presets broken.
-verify.mjs checks this section read-only; bootstrap.ps1's G2 section repairs it (`-RepairG2`, implied by `-Apply`).
-**Repairs need the source files present**: the host `node_modules` and `~/.dsh/plugins` must have been copied over first.
-
-1. **@deepseek-ai/dsh-compaction-basic must match the host version.** A mismatch can silently remove compactNow. A junction to the host is safest; a same-version copy also works — the script flags "version mismatch" red and records "not a junction" as info.
-2. **The 5 packages under the profile's @deepseek-ai/ are hand-placed**, not in dependencies — `pnpm install` never restores them.
-3. **Local plugins are copies, not symlinks** (list lives in manifest.g2.localPlugins — 4 on the author's machine, empty by default in the public repo). Copying `~/.dsh` without `node_modules` loses everything on that list.
-4. **Plugins that patch host files need write access to the host install directory.** Under Program Files without admin, not a single patch lands.
-5. **SQLite-backed plugins have a schema version hard gate.** A `user_version` above what the plugin supports throws outright.
-
-## Past traps
-
-24 machine-tested traps live in [SKILL.md](SKILL.md). The two nastiest:
-
-- **`-split` returns a String, not an array, for a single entry** — `($parts + $dir)` becomes string concatenation and the whole PATH turns into `C:\AAAC:\BBB`, getting worse with every run.
-- **`Set-Content -Encoding ASCII` turns CJK into `?`** — VBS paths with CJK silently break; the autostart dies without a sound.
-
-## Two ways to use it
-
-The tool is two-layered (`manifest.modules` is the single source of truth):
-
-| Profile | Who | What | How to enable |
+| Section | Profile | What it checks | When something is missing |
 |---|---|---|---|
-| **core migration kernel** | anyone rebuilding a Windows machine | public tool install/repair (A-F), PATH repair, Windows config checks (I/J/K/O), inventory export, tweaks, MCP resolve | auto: runs alone when no DSH is detected |
-| **dsh pack** | DSH users | stage-one prerequisites (00), DSH host (G), plugin prereqs (G2), workspace/persona/skills (H), dsh-selfcheck (M), credentials | auto: joins in when a DSH install or ~/.dsh exists |
+| 00 Manual prerequisites | dsh | DSH host installed; `~/.dsh` present; workspace (`.agents\skills`, `knowledge\persona`); at least one required key assigned in the credentials file; workspace explicitly configured (`DSH_WORKSPACE` or `manifest.workspace.default`) | Check and guidance only; missing blocking items are hard gaps. The scripts do not perform stage one |
+| A Core runtimes | core | Node 24+, Python 3.12+, Git, `curl.exe`, winget, pnpm (PATH or DSH-bundled resolution), rg, jq | winget installs Node/Python when missing; pnpm via `npm i -g` when unresolvable and npm works; rg and jq via winget (executed in section C); installed-but-old versions are reported only; curl.exe and winget itself are report-only |
+| B Archive tools | core | 7-Zip and its PATH entry (user and machine) | winget install when missing; append to PATH when installed but absent (backup first; no write if backup fails) |
+| C Media tools | core | ffmpeg, ffprobe, yt-dlp, `magick` (ImageMagick) | winget install for ffmpeg, yt-dlp, ImageMagick; ffprobe ships with ffmpeg (reinstall hint if missing); ImageMagick is invoked as `magick` (`convert` resolves to the Windows disk tool) |
+| D Browser automation | core | Chrome and puppeteer (`_tools/browser/node_modules`) | winget install for Chrome; `npm i` for puppeteer only inside an existing `_tools\browser` directory with a working npm; missing directory produces a warning |
+| E Reverse engineering | core | `frida` command | pip-install `frida` and `frida-tools` for system Python, then re-probe; failures are warnings |
+| F Python packages | core | packages from `manifest.pythonPackages.system` (system Python) and `.dshBundled` (DSH-bundled Python, only in a DSH environment) | pip-install each missing package for the respective interpreter |
+| G DSH host | dsh | host exe; unpacked tree and version; `~/.dsh`; profile bundles; `.credentials.yaml` presence; CLI shim on the user PATH | Report only; does not install or modify |
+| G2 Plugin load prerequisites | dsh | the 5 hand-placed `@deepseek-ai` packages (`dsh-compaction-basic` must resolve and match the host version; a junction tracks upgrades best, a same-version copy also runs); local plugins listed in the manifest; profile bundles resolvable (profile or host); `node:sqlite`; host directory writability; win-bash payload and `~/.dsh/win-bash` writability; uv; Steam; profile name; PowerShell 5.1 | See "Automatic repairs and write surface". Report-only when `-RepairG2` has no source or the profile `node_modules` is missing |
+| H Workspace | dsh | 7 directories (`tools`, `_tools`, `knowledge`, `reports`, `对话存档`, `_diag`, `archives`); persona files (`SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`); `.agents/skills`; `_tools/pyb.cmd` and `_tools/pys.cmd`; hard-coded user paths in scripts matching the current user | With an existing workspace, `-Apply` creates missing directories; persona, skill library, pyb/pys are report-only |
+| I System config | core | Windows build ≥ 17763; persisted effective execution policy (GPO/machine/user); duplicate user PATH entries; DSH scheduled tasks and whether their action files exist; (bootstrap also) console code page | `-Apply`: execution policy Restricted/AllSigned → CurrentUser RemoteSigned; dedupe user PATH entries (backup first; also `-DedupPath`); tasks registered only with `-WithScheduledTasks`; code page reported only |
+| J Network | core | whether local `127.0.0.1:7897` is listening | Report only (proxy settings are not changed) |
+| K Proxy and autostart | core | `~/.dsh/start-dsh-proxy.vbs` and the HKCU Run value `DSH` | With `-WithProxy` and `-Apply`, write the launcher (UTF-16LE vbs) and Run value; otherwise report only |
+| L Script runnability | dsh | runs the 4 workspace scripts (`check-paths.mjs`, `check-skills.mjs`, `persona-lint.mjs`, `check-persona-context.mjs`) with `node`; MCP `initialize` handshake against `scripts/mcp/server.mjs` | Reports the failing items and an output excerpt |
+| M Final check | dsh | runs the workspace `dsh-selfcheck`, judging by exit code | Report only; `--no-selfcheck` skips it |
+| N Skill-level optional deps | core | exiftool, dotnet, `video-transcript-downloader` node_modules, OSINT Python deps, Playwright browsers, agent-reach; in a DSH environment also `DSH_SOUL_DATABASE`, ChatTrace, the TTS endpoint | All `info`-level, non-blocking, no repairs (bootstrap installs exiftool and dotnet via winget in section C) |
+| O System environment | core | Defender real-time protection and exclusions; w32time; CJK font `msyh.ttc`; LongPathsEnabled; free space on C: (≥20 GB pass, 10–20 GB warning, <10 GB hard gap) | Report only |
+| P Integrity and migration | core | local LISTENING ports; DSH process count (single instance); non-mainstream root CAs; workspace ACL deny-write entries and integrity labels; a real workspace write test; in a DSH environment also `DSH_WE_DATA_DIR`, AGENTS.md vs persona source mtimes, the Run-key launcher | Report only; the write test creates and removes a temporary probe file |
 
-```powershell
-# Explicit (overrides detection):
-node scripts\verify.mjs --profile=core
-powershell -File .\scripts\bootstrap.ps1 -Check -Profile Core
-# or env: DSH_MODULES=core / core,dsh
-```
+## Automatic repairs and write surface
 
-DSH users see no change (all 18 segments by default). Non-DSH users no longer get
-flooded by G/G2 red lines, and exit codes only count enabled segments. An explicit
-`--only=` segment list always wins over module filtering.
+**Tools `bootstrap.ps1 -Apply` actually installs** (per `manifest.json`; winget runs with `--silent --disable-interactivity` and uses `-WingetTimeoutSec`): Node, Python, Git, 7-Zip, ffmpeg, yt-dlp, ImageMagick, Chrome, pnpm (via `npm i -g` when no bundled pnpm resolves), rg, jq, exiftool, dotnet; puppeteer only when `_tools\browser` exists. Python packages come from `manifest.pythonPackages`: system Python `pillow`, `pyyaml`, `frida`, `frida-tools`, `pycryptodome`, `pycryptodomex`, `zstandard`, `silk-python`; DSH-bundled Python `numpy`, `pandas`, `openpyxl`, `pillow`, `lxml` (only when the DSH profile is enabled).
 
-## Supported environments
+**G2 repairs (`-RepairG2`, implied by `-Apply`)**
 
-| Environment | Status |
-|---|---|
-| Windows 11 x64 + winget + online | ✅ tested (this machine + CI on windows-latest / windows-2022) |
-| Windows 10 1809+ x64 | ⚠️ not tested (ConPTY build check backs it up), expected to work |
-| ARM64 / offline / old Win10 SKUs without winget | ❌ untested. Without winget, auto-install degrades to install-manually hints |
-| macOS / Linux | ❌ unsupported |
+- Copy missing hand-placed `@deepseek-ai` packages from the host `node_modules`; create a junction for `dsh-compaction-basic` when the target is missing and the source exists.
+- An existing `dsh-compaction-basic` that is **not a junction** (a same-version copy or an old link) is re-linked, keeping the previous directory as `.bak`; this is the documented exception to "only fill gaps".
+- Copy local plugins listed in `manifest.g2.localPlugins` from `~/.dsh/plugins`; the public repo's list is empty and must be filled in.
+- When `.credentials.yaml` is missing and `~/.dsh` exists, write a comment-only template with no values.
+- With no host source or no profile `node_modules`, the affected repairs are skipped and reported; win-bash payload, soul schema, and similar items are guidance only and host data is not modified.
 
-The bare-machine end-to-end checklist lives in [docs/裸机验证清单.md](docs/裸机验证清单.md) —
-one archived real-machine run turns out-of-box readiness from a promise into evidence; until then
-the honest label is semi-automatic migration assistant.
+**Other writes**
+
+| Write | Trigger | Backup / rollback |
+|---|---|---|
+| User PATH additions | `-Apply` filling missing PATH entries | Backup to `%USERPROFILE%\.dsh\path-backup-<timestamp>.txt`, last 10 kept; no write if the backup fails |
+| User PATH dedupe | `-Apply` or `-DedupPath` | Backup to `%USERPROFILE%\.dsh\path-dedup-<timestamp>.txt`, last 10 kept; no write if the backup fails |
+| Execution policy (CurrentUser) | `-Apply` when the effective policy is Restricted/AllSigned | Set to RemoteSigned; change back with `Set-ExecutionPolicy -Scope CurrentUser` |
+| Missing workspace directories | `-Apply` with an existing workspace | Remove the newly created empty directories |
+| G2 repair artifacts | `-Apply` / `-RepairG2` | The script prints the G2 change list and paired rollback commands at the end; usually delete the new junction/copied packages or restore `.bak` |
+| Proxy launcher vbs + HKCU Run value `DSH` | `-Apply -WithProxy` | Delete the `DSH` value under `HKCU:\Software\Microsoft\Windows\CurrentVersion\Run` and the vbs |
+| Scheduled task | `-Apply -WithScheduledTasks` | `Unregister-ScheduledTask -TaskName <name> -Confirm:$false` (name is printed by the script) |
+| Inventory exports | `-ExportInventory` | `%USERPROFILE%\.dsh\inventory-<timestamp>.json` and `inventory-<timestamp>-winget.json` by default (`-InventoryPath` overrides) |
+
+**Writes by `verify.mjs`**: only writability probes, created and deleted — `g2-plugin-prereq.js` writes probes in the host app directory and in `~/.dsh/win-bash` (creating that directory if needed), and `p-integrity-migration.js` writes one probe in the workspace; all are removed in `finally`. Apart from these probes and the possible `~/.dsh/win-bash` directory creation, `verify.mjs` modifies nothing.
+
+**`-DryRun`** runs the `-Apply` decision flow while every write action prints `plan:` and is not executed; it still probes currently installed tools. **`-Check`** probes without writing; combined with `-ExportInventory` it also writes the inventory files.
 
 ## System tweaks (optional)
 
-Windows tuning beyond environment completion: **opt-in per item, fully revertible**. The catalog lives in `config/manifest.json` under `tweaks[]`.
+The catalog is `tweaks[]` in `config/manifest.json`. **Opt-in per item; revert is a fixed inverse action, not a snapshot restore** — if the original value was a custom value rather than the script's assumed default, reverting will not bring that custom value back.
 
-| id | what | revert | rights |
-|---|---|---|---|
-| longpaths | LongPathsEnabled=1 (no Win32 path truncation) | set back to 0 | admin |
-| power-highperf | activate the high-performance power plan | switch back to Balanced | normal |
-| gamebar-off | turn off Game Bar background capture (HKCU) | set back to 1 | normal |
-| defender-exclusions | add Defender exclusions for the workspace / DSH dirs | remove the exclusions | admin |
-| hiberfil-off | disable hibernation, free hiberfil.sys | powercfg /hibernate on | admin |
+| id | What | Inverse | Rights | When state is unknown |
+|---|---|---|---|---|
+| `longpaths` | `LongPathsEnabled=1` | set back to 0 | admin | reads the registry value |
+| `power-highperf` | activate the high-performance power plan | switch back to Balanced (GUID `381b4222-f694-41f0-9685-ff5bb260df2e`) | normal | probed by GUID |
+| `gamebar-off` | turn off Game Bar background capture (HKCU) | set back to 1 | normal | reads the registry value |
+| `defender-exclusions` | add Defender exclusions for the workspace/DSH directories | remove those exclusions | admin | `unknown` if probing fails |
+| `hiberfil-off` | `powercfg /hibernate off` | `powercfg /hibernate on` | admin | — |
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\tweaks.ps1 -List          # probe only, changes nothing
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\tweaks.ps1 -List
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\tweaks.ps1 -Apply gamebar-off
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\tweaks.ps1 -Revert gamebar-off
 ```
 
-When the real state cannot be probed it reports `unknown` and never guesses (e.g. Defender taken over by third-party AV). Admin items stop with FAIL in a non-admin shell instead of forcing the write.
+`-List` is probe-only. Admin-only items fail and are skipped in a non-admin session. Unknown id exits `64`, failed execution exits `1`. When the real state cannot be probed it reports `unknown` rather than guessing.
 
-## Migration inventory export
+## Migration flow (DSH users)
 
-`bootstrap.ps1 -ExportInventory` dumps winget export + pip list for both
-python interpreters + global npm packages into `~/.dsh/inventory-<timestamp>.json` (the winget part goes to a separate
-`inventory-<timestamp>-winget.json`, Microsoft's own migration format). `-InventoryPath` changes the output directory.
-Check a new machine against the list instead of relying on memory.
+1. Install the DSH host with the official installer.
+2. Copy the workspace and `~/.dsh\` by hand (must include `profiles\desktop\node_modules`). Missing hand-placed packages and local plugins cannot be restored by `pnpm install`; section G2 will report hard gaps.
+3. `bootstrap.ps1 -Check` to see gaps; `bootstrap.ps1 -DryRun` to preview; `bootstrap.ps1 -Apply` to install and repair.
+4. Open a new terminal (or restart DSH) so the new PATH takes effect; run `node scripts/verify.mjs` (once DSH data is in place, all 18 sections run under the dsh profile).
+5. Fill remaining `00`/`G`/`H` gaps by hand following the report; add `-WithProxy` / `-WithScheduledTasks` as needed.
 
-## Pending-reboot detection
+**Known prerequisites**: `verify.mjs` needs Node (installed by `bootstrap.ps1 -Apply`); `bootstrap.ps1` needs PowerShell 5.1 and winget to auto-install; without winget it degrades to manual-install hints.
 
-`-Check` / `-Apply` probe three pending-reboot sources (PendingFileRenameOperations / CBS / Windows Update)
-up front and tell you to reboot and re-run — driver-level packages interrupted mid-install are half-broken otherwise.
+## Workspace and paths
 
-## How to undo
+`bootstrap.ps1` and `verify.mjs` resolve the workspace in the same order: `-Workspace` parameter (bootstrap only) > `DSH_WORKSPACE` environment variable > `manifest.workspace.default` (empty in the public repo) > built-in fallback `C:\DSH空间`. `DSH_HOME` overrides `~/.dsh`. If unset, section `00` reports "workspace not explicitly configured" as a gap; a non-existent path makes section H report `工作区不存在: …`. `DSH_WORKSPACE` and `DSH_HOME` also serve as the entry point for simulating a bare machine.
 
-| Change | How to revert |
+## Migration inventory and pending reboot
+
+`bootstrap.ps1 -ExportInventory` exports winget export, both Python pip lists, and global npm packages to `%USERPROFILE%\.dsh\inventory-<timestamp>.json`, with the winget part in `inventory-<timestamp>-winget.json`; `-InventoryPath` changes the output directory.
+
+`-Check` / `-Apply` probe pending-reboot sources at the start (PendingFileRenameOperations, CBS, Windows Update); if detected they tell you to reboot and re-run. Pre-probing before `-ExportInventory` calls is not implemented; export failures are caught by the script's exception handling.
+
+## Verification status and supported environments (reviewed 2026-12-17)
+
+| Environment | Status |
 |---|---|
-| User PATH additions | every `-Apply` backs up to `~/.dsh/path-backup-*.txt` first — copy it back |
-| User PATH dedupe | every dedupe backs up to `~/.dsh/path-dedup-*.txt` first — copy it back |
-| `HKCU\...\Run\DSH` | `Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name DSH` |
-| Scheduled task `DSH-DialogArchive` | `Unregister-ScheduledTask -TaskName DSH-DialogArchive -Confirm:$false` |
-| G2 repair artifacts | delete the junction / copied packages under `profiles\desktop\node_modules`; every `-Apply` prints a G2 change list with paired rollback commands; gaps-only means nothing else was touched |
+| Windows 10 x64 19045 (this machine, DSH installed) | `bootstrap.ps1 -Apply` and two `verify.mjs` runs were executed on 2026-12-17; final `verify --profile=core`: 0 hard gaps, 2 warnings (missing puppeteer; no DSH scheduled task). `node --test "tests/**/*.test.mjs"`: 134/134 pass. `smoke.ps1` was not re-run on this machine during this review |
+| Windows 11 x64 | No `-Apply` run on a physical Windows 11 machine in this review; CI runs read-only checks, tests, and syntax validation on windows-2022 and windows-latest (no `-Apply`, no real installs) |
+| Windows 10 1809+ x64 | Gated by the section I build ≥ 17763 check; not verified on an actual 1809 machine |
+| ARM64 / offline / no winget | Not verified; without winget auto-install degrades to manual-install hints |
+| macOS / Linux | Unsupported |
+| Bare-metal end-to-end | Checklist: [docs/裸机验证清单.md](docs/裸机验证清单.md); no archived bare-machine run yet |
 
-## Install as a skill (any framework)
+**What CI actually does**: on windows-2022 and windows-latest it runs `node --test "tests/**/*.test.mjs"`, installs Pester ≥5 and runs `tests-ps`, runs `node --check` on scripts, parses `bootstrap.ps1` and `smoke.ps1` with the PowerShell Parser, asserts `bootstrap.ps1 -Check` exits in {0,1,2}, and runs `smoke.ps1`. CI does not run `bootstrap.ps1 -Apply` and does not install tools into a real machine. Locally Pester is 3.4.0 (below 5.0); the 30 `tests-ps` cases are run by CI.
 
-Drop the whole directory into your workspace's skill library; DSH and any SKILL.md-frontmatter-compatible
-agent framework registers it automatically:
+## Known limitations
+
+- A real bare-metal end-to-end run is still missing (above).
+- Non-standard install paths (non-C drives), machine-level installs in a non-admin session, ARM64, and no-winget environments are untested.
+- `Get-CmdVersion` may treat a tool's banner line as its version string (display-only, does not affect verdicts).
+- G2 rollback is semi-automatic: the script prints the change list and rollback commands but does not verify rollback; `dsh-compaction-basic` keeps `.bak` before re-linking.
+- G2 repair sources (host `node_modules` and `~/.dsh/plugins`) must be copied from the old machine first; if both are empty, packages must be obtained from npm separately.
+- MCP write operations (`tool_run` / `env_repair`) are not implemented; the MCP server is read-only (`env_status`, `tool_discover`, `tool_resolve`).
+- Sections `00` and `H` overlap on workspace checks on purpose (the former checks stage-one readiness, the latter checks content completeness).
+
+## Using it as a skill
+
+Place the whole directory in the workspace skill library; DSH and agent frameworks compatible with `SKILL.md` frontmatter will pick it up:
 
 ```
 <workspace>\.agents\skills\win-env-bootstrap\
 ```
 
-Then say "装环境" / "换电脑" / "bootstrap" to trigger it. Using it as a skill is optional —
-running the scripts under `scripts\` directly is the full feature set.
+Then trigger it with "装环境" / "换电脑" / "bootstrap". Alternatively run the scripts under `scripts\` directly; the full functionality is there.
 
-## First use: point it at your workspace
+## Repository documents
 
-The scripts **do not depend on the author's workspace path** — the built-in fallback `C:\DSH空间` is overridden by any of the following. Tell it where your workspace is, once:
-
-```powershell
-# Option 1: environment variable (recommended)
-[Environment]::SetEnvironmentVariable('DSH_WORKSPACE', 'D:\YourWorkspace', 'User')
-
-# Option 2: per-run parameter
-.\scripts\bootstrap.ps1 -Check -Workspace 'D:\YourWorkspace'
-```
-
-Precedence: `-Workspace` parameter > `DSH_WORKSPACE` env var > `config/manifest.json`'s `workspace.default`.
-Without any of these it falls back to the built-in default `C:\DSH空间` (same as bootstrap); when that path does not exist, section H reports "工作区不存在: …" — that is a hint, not a bug.
-
-Maintenance history and review archives: [MAINTAINING.md](MAINTAINING.md), [docs/](docs/) (review reports + [maintenance log](docs/维护日志.md)).
+- [SKILL.md](SKILL.md): agent trigger and execution handbook (check table, parameters, traps, migration flow, MCP).
+- [MAINTAINING.md](MAINTAINING.md): maintainer handover (file map, invariants, tests and CI, change checklist, known gaps).
+- [docs/维护日志.md](docs/维护日志.md): maintenance log in reverse chronological order; [docs/](docs/) also holds archived audit reports (historical documents, not a description of current behaviour).
 
 ## License
 

@@ -1,259 +1,245 @@
 # 维护交接 · win-env-bootstrap
 
-> 给下一个接手这个技能的会话看。**改任何东西之前先读这一份。**
-> 不是介绍功能（那在 `SKILL.md`），是「这个技能怎么被维护」——哪些地方一碰就坏、怎么验证你没改坏、哪些坑已经踩过。
->
-> **维护约定：缺陷清单随每轮修复同步更新。改了代码不改这份表，它就重新变成骗人的东西。**
+> 给下一个接手维护的会话看。**改任何东西之前先读这一份。**
+> 这里写「这个仓库怎么被维护」：不变量、验证方法、已踩过的坑、当前限制。功能与使用说明见 [README.md](README.md) 与 [SKILL.md](SKILL.md)。
 
-## 现在到哪了
+**维护约定：缺陷清单与状态随每轮修改同步更新；改了代码不改文档，文档就成了错误来源。**
+
+## 当前状态（2026-12-17 复核）
 
 | 项 | 值 |
 |---|---|
-| 仓库 | `dongliuwuzhong-arch/win-env-bootstrap`（PUBLIC） |
-| HEAD | 见 `git log -1`（提交史都在本仓）；历轮处置与审查报告见 `docs/` |
-| 规模 | 68 个文件 / 5730 行代码 / 133 条 node 测试 + 30 条 Pester（2026-11-20 实测） |
-| 定位 | **换机第二阶段**。阶段一（装本体、拷 `~/.dsh`、拷工作区、填凭据）人工完成 |
-| 基线状态 | `verify` 硬缺口 0 / 提醒 6；`smoke.ps1` PASS；node 133/133、Pester 30/30 |
-| 仓库形态 | ⚠️ 已装机器上目录名可暂留 `dsh-env-bootstrap`（宿主技能监视器会攥住目录、改名报占用），frontmatter 已更名、注册不受影响，命令里的路径按实际目录名换算，下次换机对齐成 `win-env-bootstrap`。目录自带 `.git`（远端 `dongliuwuzhong-arch/win-env-bootstrap`）。外面的 `C:\DSH空间` 大仓是白名单式 .gitignore，**不追踪本目录**（2026-11-19 显式写进它的配置）。本机 push 已配 `http.proxy=127.0.0.1:7897`，裸 `git push` 即可 |
-| 说明文档 | README.md（中文）/ README.en.md（英文）逐节镜像；维护史在 `docs/维护日志.md` |
+| 仓库 | `dongliuwuzhong-arch/win-env-bootstrap`（公开）；分支 `main`；提交以 `git log -1` 为准 |
+| 规模 | 跟踪文件 68 个（含文档、测试、配置）；`git ls-files '*.js' '*.mjs' '*.ps1' '*.json' '*.yml'` 约 5900 行 |
+| 测试 | `node --test "tests/**/*.test.mjs"`：134 条，134 通过 / 0 失败（2026-12-17 本机实测）；Pester 测试 30 例（`tests-ps/` 3 个文件），CI 使用 Pester ≥5 运行；本机 Pester 为 3.4.0，未在本机重跑 |
+| 冒烟 | `powershell -File scripts/smoke.ps1`：PASS（2026-12-17，本机 Windows 10 x64 19045；`node --check`、PowerShell Parser、node --test 134 通过、快段 verify、bootstrap -Check 退出码） |
+| 基线 | `node scripts/verify.mjs --profile=core`：硬缺口 0、提醒 2（缺 puppeteer；无 DSH 计划任务）。在带 DSH 的机器上按 dsh 档运行会另有 `00`/`G`/`H` 等硬缺口，属环境未配置，不是代码缺陷 |
+| 定位 | 换机第二阶段：阶段一（装 DSH 本体、拷 `~/.dsh`、拷工作区、填凭据）人工完成 |
+| 说明文档 | README.md（中文）与 README.en.md（英文）逐节镜像；agent 手册 SKILL.md；历史记录在 `docs/维护日志.md`，`docs/` 下审计报告是历史文件 |
 
-⚠️ **别把它当成「新电脑一键配齐」**。文档已经诚实改口，但它离那个目标还差三件事（见文末「没做的」）。
+> ⚠️ 不要把它描述为「新电脑一键配齐」：阶段一、无 winget 环境、缺修复源时的 G2 项都需要人工。真实裸机端到端验证仍未归档。
+
+**2026-12-17 本轮修复与文档重构**
+
+- 7 处代码修复（缺口重复计数、Python 安装后回填、`-DryRun` 与 G2 判定顺序、`-Workspace` 计入已配置、G2 core 档警告、工具版本阈值读 manifest、exiftool winget id 兜底），新增 `-WingetTimeoutSec`（默认 600，超时强杀并继续）。
+- 本机实跑 `-Apply` 时，exiftool 的 winget 下载挂起，已超时终止；随之调整 `Install-Pkg` 失败路径并复测通过。
+- 文档重构：修正分层表（N 属 core；dsh 档共 18 段）、测试数（134）、verify 写入说明（多处探针并可能创建 `~/.dsh/win-bash`）、支持状态（区分本机实测与 CI 只读验证）、tweaks 回退语义、G2「已有也动」的例外（非 junction 的 `dsh-compaction-basic` 重链保留 `.bak`）；删除重复章节与过期机器快照；移除「-DryRun 未做」「133 测试」等过时陈述。
 
 ## 改之前必读的三条
 
 ### 1. `bootstrap.ps1` 必须保持纯 ASCII，且不能加 BOM
 
-PS 5.1 读无 BOM 的 UTF-8 会按 ANSI 解，中文注释直接变乱码。乱码里一旦带上全角括号或引号，`try/catch` 的解析就坏了，报的错是 `Unexpected token '}'` 但指向的行号看起来完全正常。
+Windows PowerShell 5.1 读无 BOM 的 UTF-8 时按 ANSI 解，中文注释会乱码；乱码里出现全角括号或引号就破坏解析（报错可能是 `Unexpected token '}'`，行号看起来正常）。
 
 ```bash
-# 改完必查
+# 改完必查（必须是 0）
 node -e "const s=require('fs').readFileSync('scripts/bootstrap.ps1','utf8');console.log('非ASCII:',[...s].filter(c=>c.charCodeAt(0)>127).length)"
-# 必须是 0
 ```
 
-需要中文路径时用码点拼：`[char]0x7A7A + [char]0x95F4`。
+需要中文路径时用码点拼：`[char]0x7A7A + [char]0x95F4`。`scripts/smoke.ps1` 与 `tests-ps/*.ps1` 含中文，测试文件必须带 UTF-8 BOM（见「测试」）。
 
-### 2. 判据不能只写着不改，也不能「看着对」就算过
+### 2. 判据必须能跑红：不能只写着不改，也不能「看着对」就算过
 
-这个项目历史上最贵的几次返工，全是**判据本身写错**，而不是代码没写：
+这个仓库历史上最昂贵的返工，多是**判据本身写错**而不是功能没写：
 
-- `[string]::IsNullOrEmpty` 在执行策略那里失效 → 空值被当有效值，`bad` 分支永远走不到（**漏报**，比误报更糟）
-- `$null -ne 'Undefined'` 恒为真 → 同上
-- `/wscript.exes+/` 要求 exe 后面至少一个 s → 永不匹配，那条检查等于没写
-- `gapsLeft` 无条件递减 → 任何 fix 都能吃掉不相关的硬缺口，退出码虚低
-- `nslookup` 对不存在的域名也输出 `Address:`（那是 DNS 服务器地址）→ 判据永远为真
+- `[string]::IsNullOrEmpty` 执行策略那里失效 → 空值被当有效值，`bad` 分支走不到（漏报）。
+- `$null -ne 'Undefined'` 恒为真。
+- `/wscript.exes+/` 要求 exe 后至少一个 s，永不匹配。
+- `gapsLeft` 无条件递减 → 任意修复吃掉无关硬缺口，退出码虚低。
+- `nslookup` 对不存在的域名也输出 `Address:`（那是 DNS 服务器地址）。
+- 修复 P3-6 时引用了不存在的 `curUser`，坏分支必崩但 122 条测试全绿——坏分支没有用例。
 
-**规律**：`.test()` / `-eq` / `-ne` 这类断言，写完后必须构造一个**会失败的输入**跑一遍。跑不红，就是判据坏了。
+**规则**：`.test()` / `-eq` / `-ne` 这类断言写完后，构造一个**会失败的输入**跑一遍；改坏分支也要构造会走坏分支的输入。
 
-### 3. 改动必须走「改 → 三验 → 推」
+### 3. 改动流程：改 → 验证 → 提交（推送需凭据）
 
 ```bash
-cd C:/DSH空间/.agents/skills/win-env-bootstrap
-
-# 三验
-node --test "tests/**/*.test.mjs"                    # 133 条，必须全过
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Import-Module Pester -MinimumVersion 5.0; Invoke-Pester -Path tests-ps"   # 30 条，必须全过
-node scripts/verify.mjs                              # 硬缺口必须 0
-powershell -File scripts/smoke.ps1                   # PASS
+# 在仓库根目录
+node --test "tests/**/*.test.mjs"     # 134 条（本机 Node 24 可用）
+node scripts/verify.mjs --profile=core
+# 如果本机有 Pester ≥5：
+# powershell -NoProfile -ExecutionPolicy Bypass -Command "Import-Module Pester -MinimumVersion 5.0; Invoke-Pester -Path tests-ps"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1 -Check
 ```
 
-任何一项不过，就不许推。`smoke.ps1` 自己会跑 node --test + verify 快段 + 语法检查 + bootstrap 退出码断言；**Pester 要单独跑**。
+- `smoke.ps1` 会跑 `node --check`（全部脚本）、PowerShell Parser（`bootstrap.ps1`、`smoke.ps1`）、`node --test`、快段 verify、bootstrap -Check 退出码断言；**不跑 Pester**，也不跑 `-Apply`。
+- CI 使用 windows-2022 / windows-latest 矩阵，运行 node 测试、Pester ≥5、语法校验、`bootstrap -Check` 退出码断言、`smoke.ps1`；CI **不执行 `-Apply`**。GH Actions 的 pwsh 包装器在步骤末尾会以 `$LASTEXITCODE` 退出，曾把 `bootstrap -Check` 的合法退出码 1 漏给步骤，CI 已按「断言后显式 `exit 0`」处理，修改 CI 时保留。
+- 推送依赖本机 GitHub 凭据；本文不记录任何代理或 token 配置。在当前环境直接 `git push` 会因无可用凭据失败时，先在拥有凭据的环境完成认证。
 
-```bash
-# 推：本机 github.com 直连不通，仓库本地 config 已配 http.proxy=127.0.0.1:7897
-git add -A && git commit -m "..." && git push
-# 推完看一眼 CI（绿了才算落地）：
-# https://github.com/dongliuwuzhong-arch/win-env-bootstrap/actions
-```
+## 模块：core / dsh
 
-## 模块：core / dsh（2026-11-19 分层）
+单一清单：`manifest.modules` + `categories[].module`。启用判定在 `scripts/lib/paths.js` 的 `resolveModules`：显式 profile > `DSH_MODULES` 环境变量 > 自动探测（DSH_ROOT 或 `~/.dsh` 存在时全量）。
 
-`manifest.modules` + `categories[].module` 是清单源；启用判定单一实现在 `paths.js resolveModules`
-（显式 profile > `DSH_MODULES` 环境变量 > 自动探测：DSH_ROOT 或 ~/.dsh 在就双开）。
-- verify：按 module 过滤段（`--only` 点名优先）；混合段（F 的 dshBundled / P 的 WE_DATA+AGENTS+vbs / N 的 soul+ChatTrace+TTS / a 的自带 pnpm 探测）在项内用 `ctx.hasDsh` 上门。
-- bootstrap：`-Profile Core|Dsh`，段级闸在 0/G/G2/H/L + F 的 DSH 段（`$script:hasDsh`）。
-- **有意偏离二审 5.4**：00 未拆「通用前置」半截——通用前置 A/J/O 已覆盖，复制一份就是第二真相源；
-  模块守卫按二审验收标准走**行为验收**（tests 的 ①② 两条）+ 字面量锚点，没做纯符号级守卫（f/p/a 的 DSH 符号都在门内，误报会逼出假豁免）。
+- **core 段（12）**：A–F（F 内 DSH 包仅在 `hasDsh` 时追加检查）、I、J、K、N、O、P。
+- **dsh 档追加（6）**：00、G、G2、H、L、M，共 18 段。
+- verify：`--only` 点名优先；混合段（F 的 dshBundled、P 的 DSH_WE_DATA_DIR/AGENTS.md/Run vbs、N 的 soul/ChatTrace/TTS、A 的 DSH 自带 pnpm 探测）在项内用 `ctx.hasDsh` 分支。
+- bootstrap：`-Profile Core|Dsh`；`DSH_MODULES=core` 也强制 core（verify 则接受包含 `dsh` 的值）；DSH 段级闸门为 00/G/G2/H/L/M 与 F 的 DSH 部分，`$script:hasDsh` 控制。`-DryRun` 先把 `$Apply` 置真，再计算 `$script:doG2`，所以预览也覆盖 G2 修复。
+- 有意不拆 00 段「通用前置」半截：通用前置 A/J/O 已覆盖，复制一份会形成第二个真相源。
 
 ## 文件地图
 
 ```
-config/manifest.json     单一配置源：18 段类别 / 17 个工具 / G2 清单 / python 包 / POSIX 映射 / 人工前置
-                         ↑ 改检查项、加工具、改 winget ID 都优先改这里
-
-scripts/bootstrap.ps1    引导层（PS 5.1，纯 ASCII）
-                         -Check 只读 / -Apply 装+修 / -RepairG2 只修插件前置
-                         -DedupPath 真去重 PATH / -Workspace 指定工作区
-
-scripts/verify.mjs       装载器：按 manifest 顺序跑 checks、排版、定退出码
-                         --only=A,G2 / --no-selfcheck / --json
-
+config/manifest.json     单一配置源：18 段类别与顺序 / 17 个工具 / tweaks / G2 清单 / python 包 / 人工前置
+scripts/bootstrap.ps1    PowerShell 5.1 引导层（纯 ASCII，无 BOM）：-Check / -DryRun / -Apply / -RepairG2 / -DedupPath / -Profile / -Workspace / -WingetTimeoutSec / -WithProxy / -WithScheduledTasks / -ExportInventory
+scripts/verify.mjs       Node 体检装载器：按 manifest 顺序运行 checks，输出报告与退出码
+                         --only=A,G2 / --profile / --no-selfcheck / --json / --jsonl
 scripts/lib/
-  report.js              结果对象 + 计数 + 退出码契约
+  report.js              结果对象（ok/info/warn/bad）、计数、退出码（hard>0→1，soft>0→2，否则 0）
   run.js                 execFileSync 封装（ENOENT / 非零退出 / 超时语义）
-  paths.js               manifest 读取 / WS / DSH_HOME / resolveDshRoot / createContext
-  winsys.js              合并的 PowerShell 快照（-EncodedCommand + JSON，全量只起 1 次）
-
+  paths.js               manifest 读取 / 工作区 / DSH_HOME / resolveDshRoot / createContext / resolveModules
+  winsys.js              合并的 PowerShell 快照（-EncodedCommand + JSON，启动一次）
 scripts/checks/*.js      18 个检查段，各 export { id, title, check(ctx) -> Result[] }
-                         00 人工前置 / A 运行时 / B 归档 / C 媒体 / D 浏览器 / E 逆向
-                         F Python包 / G DSH本体 / G2 插件前置 / H 工作区 / I 系统配置
-                         J 网络 / K 自启 / L 脚本可跑性 / M 总检 / N 技能级依赖
-                         O 系统环境 / P 完整性与迁移
-
-scripts/mcp/server.mjs   MCP 只读三件套：env_status / tool_discover / tool_resolve（progress/cancelled 已支持）
-scripts/tweaks.ps1        系统调优（opt-in 可回退）：-List / -Apply <id|all> / -Revert <id|all>
-scripts/smoke.ps1        一键冒烟（语法 + 测试 + 快段 + bootstrap 退出码）
-tests/*.mjs              133 条契约测试，每条钉住一个真实发生过的 bug
-tests-ps/*.tests.ps1     30 条 Pester（bootstrap/tweaks 函数直测 + 幂等收敛）。⚠️ 必须带 UTF-8 BOM
-.github/workflows/ci.yml 双机型矩阵（windows-2022 + windows-latest），不含任何 -Apply
-docs/                    审查报告归档（两份）+ 维护日志（倒序，新条目加最上）
-LICENSE / .gitignore     MIT / 备份与临时件忽略
-README.md / README.en.md 中文 / 英文说明，逐节镜像，改一份必须改另一份
+                         00 前置 / A 运行时 / B 归档 / C 媒体 / D 浏览器 / E 逆向 / F Python
+                         G DSH 本体 / G2 插件前置 / H 工作区 / I 系统配置 / J 网络 / K 自启
+                         L 脚本可跑性 / M 总检 / N 可选依赖 / O 系统环境 / P 完整性与迁移
+scripts/mcp/server.mjs   只读 MCP：env_status / tool_discover / tool_resolve（progress/cancelled 支持）
+scripts/tweaks.ps1       系统调优：-List / -Apply <id|all> / -Revert <id|all>
+scripts/smoke.ps1        一键冒烟（语法 + node --test + 快段 verify + bootstrap -Check 退出码）
+tests/*.mjs              134 条 node 测试；契约与回归锚点
+tests-ps/*.tests.ps1     30 条 Pester（bootstrap/tweaks 函数直测 + 幂等收敛），必须 UTF-8 BOM
+.github/workflows/ci.yml windows-2022 + windows-latest 双矩阵；不执行 -Apply
+docs/                    维护日志（倒序，新条目加最上）+ 历史审计报告 + 裸机验证清单
+README.md / README.en.md 中英文说明，逐节镜像；改一份必须同步另一份
+SKILL.md                 agent 手册（frontmatter name=win-env-bootstrap 不变）
 ```
 
 ## 常用命令
 
 ```bash
-S=C:/DSH空间/.agents/skills/win-env-bootstrap
-
-# 体检（人类可读）
-node $S/scripts/verify.mjs
-# 体检（机器可读，MCP 与自动化用）
-node $S/scripts/verify.mjs --json
-# 只跑某几段
-node $S/scripts/verify.mjs --only=A,G2,00
-# 快速模式（跳过 M 段 selfcheck，省数秒）
-node $S/scripts/verify.mjs --no-selfcheck
-
-# 引导层
-powershell -File $S/scripts/bootstrap.ps1 -Check
-powershell -File $S/scripts/bootstrap.ps1 -Apply
-powershell -File $S/scripts/bootstrap.ps1 -Apply -RepairG2
-
-# 测试
-cd $S && node --test "tests/**/*.test.mjs"
+# 仓库根目录
+node scripts/verify.mjs
+node scripts/verify.mjs --json
+node scripts/verify.mjs --only=A,G2,00
+node scripts/verify.mjs --no-selfcheck
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1 -Check
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1 -DryRun
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1 -Apply
+node --test "tests/**/*.test.mjs"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke.ps1
 ```
 
-⚠️ **`node --test tests/` 不成立**。Node 22+ 把位置参数当 glob，会报 `Could not find 'tests'`。必须写 `node --test "tests/**/*.test.mjs"`。
+⚠️ `node --test tests/` 不成立（Node 22+ 把位置参数当 glob，报 `Could not find 'tests'`），必须写 `node --test "tests/**/*.test.mjs"`。
 
 ## 环境变量
 
 | 变量 | 作用 | 没设时 |
 |---|---|---|
-| `DSH_WORKSPACE` | 工作区路径（bootstrap 与 verify 都认） | 回落到 `manifest.workspace.default` |
+| `DSH_WORKSPACE` | 工作区路径（bootstrap 与 verify 都认；verify 不支持 `-Workspace`） | 回落到 `manifest.workspace.default`（公开库为空），再回落到内置 `C:\DSH空间` |
 | `DSH_HOME` | `~/.dsh` 的替代路径 | 回落到 `os.homedir()/.dsh` |
+| `DSH_MODULES` | verify：含 `dsh` 为全量，否则 core；bootstrap：仅 `core` 关闭 DSH 段 | 自动探测 |
 
-这两个是**裸机模拟的钥匙**——不设它们就没法在一台已配好的机器上测「新电脑会怎样」。
+工作区解析双实现必须同序同兜底：`bootstrap.ps1` 顶部解析块与 `scripts/lib/paths.js` 的 `resolveWorkspace()`（参数 > 环境变量 > manifest.default > 内置 `C:\DSH空间`；`-Workspace` 仅 bootstrap 支持）。回归锚点 `tests/workspace-resolution.test.mjs`。`DSH_WORKSPACE` + `DSH_HOME` 也是裸机模拟入口。
 
 ## 加一个新检查项
 
-1. `config/manifest.json` 的 `categories` 加一行（**顺序就是报告顺序**）
-2. `scripts/checks/` 新建文件，`export const id` 必须和 manifest 里那个 id 一致
-3. `scripts/verify.mjs` 顶部 import + 加进 `CHECKS` 数组
-4. `tests/manifest-schema.test.mjs` 的 `EXPECTED_IDS` 和 `CHECKS` 同步（否则一致性测试会挂——这是故意的）
-5. 跑三验
+1. `config/manifest.json` 的 `categories` 加一行（**顺序就是报告顺序**），写明 `module`（core 或 dsh）。
+2. `scripts/checks/` 新建文件，`export const id` 与 manifest 一致。
+3. `scripts/verify.mjs` 顶部 import 并加入 `CHECKS` 数组。
+4. 同步 `tests/manifest-schema.test.mjs` 的 `EXPECTED_IDS` 与 `CHECKS`（不一致会让测试挂，这是故意的）。
+5. 如改动段数或分层，同步 README.md、README.en.md、SKILL.md、MAINTAINING.md 的表格与段数。
+6. 跑测试 + `verify --only=<新段>` + `smoke.ps1`。
 
-**完成判据**：`node --test` 全过，且 `verify --only=<你的新段>` 能单独跑出结果。
+**完成判据**：`node --test` 全过，且 `verify --only=<新段>` 能单独运行并给出结果。
 
 ## 加一个新工具
 
-1. `manifest.tools` 加一条，至少要有 `name` / `optional` / `probeCmd` / `probeArgs`
-2. 补 `consumer`（谁用它）/ `capability`（能干什么）/ `degradedBehavior`（缺了会怎样）—— 这三个字段是给 agent 判断轻重用的，别省
-3. 有 winget 就写 `winget`，有 pip 写 `pip`，npm 包写 `npm` + `npmDir`
-4. 在 `bootstrap.ps1` 对应段加 `Install-Pkg (Get-WingetId '<name>' '<fallback>') '<Label>' $optional '<probeCmd>' '<probeArgs>'`
-5. 在对应 `checks/*.js` 加检测（**只装不查等于没装**）
+1. `manifest.tools` 加一条，至少 `name` / `optional` / `probeCmd` / `probeArgs`；版本阈值用 `minMajor` / `minMinor`。
+2. 补 `consumer` / `capability` / `degradedBehavior`（agent 判断轻重依赖这几个字段）。
+3. 有 winget 写 `winget`，有 pip 写 `pip`，npm 包写 `npm` + `npmDir`。
+4. 在 `bootstrap.ps1` 对应段加 `Install-Pkg (Get-WingetId '<name>' '<fallback>') '<Label>' $optional '<probeCmd>' '<probeArgs>'`（超时由 `-WingetTimeoutSec` 控制）。
+5. 在对应 `checks/*.js` 加检测（只装不查等于没装）。
 
-**完成判据**：`verify` 能在工具缺失时报出来，且报的内容带安装命令。
+**完成判据**：缺工具时 `verify` 能报出且带安装命令；`-DryRun` 能打印 `plan:`。
+
+## 测试与 CI
+
+- **node 测试（134 条）**：契约测试 + 回归锚点（`-split` 标量陷阱、VBS 编码、执行策略空值、Store python 桩、版本浮点解析、manifest 与 checks 同序、退出码契约、幂等收敛、CI 包装器退出码、文档矩阵禁用短语等）。
+- **Pester（30 条）**：`tests-ps/` 3 个文件，直测 `bootstrap.ps1` / `tweaks.ps1` 函数与幂等收敛；**测试文件必须带 UTF-8 BOM**（编辑动作会洗掉 BOM，改完要重补；锚点 `tests/ps-tests-contract.test.mjs`）。PS 5.1 对中文注释敏感。本机 Pester 3.4.0 不满足 ≥5；CI 安装 Pester ≥5 后运行。
+- **CI（`.github/workflows/ci.yml`）**：windows-2022 + windows-latest 双矩阵；`node --test`、Pester、`node --check`、PowerShell Parser、`bootstrap -Check` 退出码断言、`smoke.ps1`；**没有任何 `-Apply` 或真实安装**。
+- **docs 矩阵测试**：`tests/docs-matrix.test.mjs` 断言 README.md、README.en.md、SKILL.md 不含旧短语（如「只检查不装」「脚本不装」「puppeteer 只提示」「只提示，不装」）。改写文档时保留现状表述；更新表格要同时改三份，并保持 README.en.md 与 README.md 逐节镜像。
 
 ## 踩过的坑（按代价排序）
 
 ### `-split` 单条时返回 String 不是数组
 
 ```powershell
-$parts = $p -split ';' | Where-Object { $_ }   # PATH 只有一个条目时返回 String
+$parts = $p -split ';' | Where-Object { $_ }   # 只有一个条目时是 String
 ($parts + $dir) -join ';'                       # 变成字符串拼接 → C:\AAAC:\BBB
 ```
-必须 `@($parts)` 包一层。这个坑毁过一次 PATH，而且每跑一次更烂。
+
+必须 `@($parts)` 包一层。
 
 ### `-Encoding UTF8` 写的 vbs 被 wscript 拒绝
 
-PS 5.1 的 `-Encoding UTF8` 会写 BOM，wscript 报 `无效字符`。正确是 `-Encoding Unicode`（UTF-16LE）。验证：`FF FE` 开头 + `cscript exit=0`。
+PS 5.1 的 `-Encoding UTF8` 写 BOM，wscript 报「无效字符」。用 `-Encoding Unicode`（UTF-16LE，`FF FE` 开头），必要时用 cscript 验证退出码。
 
-### `winget install` 会挂死
+### `winget install` 会挂死；退出码不能全信
 
-无人值守时必须加 `--disable-interactivity`，否则交互提示会等输入。退出码也不能信——装完要实测命令能不能解析到。
+无人值守加 `--silent --disable-interactivity`；仍可能卡在下载阶段。`-WingetTimeoutSec` 用 `Start-Process` + `WaitForExit(ms)` 超时强杀并记警告。装完必须复测命令能否解析；退出码 `-1978335189`（已装无更新）→ warn + 复测；`-1978335212`（源里没这个包 id）→ bad。exiftool 用 `OliverBetz.ExifTool`。
 
-### `fs.accessSync(W_OK)` 在 Windows 上不查 ACL
+### `fs.accessSync(W_OK)` 在 Windows 不查 ACL
 
-它只看只读属性位，`C:/Program Files/WindowsApps` 也返回 WRITABLE。判可写必须**真写一个临时文件再删**，并且用 `finally` 保证清理。
+只看只读属性位。判可写必须**实写临时文件再删**，用 `finally` 清理。
 
-### `powershell -Command` 的输出的编码
+### `powershell -Command` 输出编码
 
-用 `-Command` 读含中文的路径，输出会按 OEM 码页（CP936）吐成乱码，Node 侧判成「文件不存在」。要么显式 UTF-8，要么走 `-EncodedCommand` + JSON（`lib/winsys.js` 就是这么做的）。
-
-### 中文注释只在 vite-only 场景安全
-
-`checks/*.js` 里可以有中文（Node 读 UTF-8 没问题）；`bootstrap.ps1` 里**一个都不能有**（见开头第 1 条）。
+读含中文的路径会按 OEM 码页（CP936）输出乱码，Node 侧误判「文件不存在」。`lib/winsys.js` 用 `-EncodedCommand` + JSON 规避。
 
 ### import 名 ≠ pip 分发名
 
-wechat-history 的 check-env.py 用 `importlib.util.find_spec` 查 **import 名**（Cryptodome、pysilk），
-但 `pip list` 打印的是**分发名**（pycryptodomex、silk-python）。拿 import 名去匹配 pip list，
-**装满了也永远报缺**——判据恒假，比误报更难发现。映射以
-`importlib.metadata.packages_distributions()` 为准；manifest 的 pythonPackages 一律存分发名，
-`importName` 字段只作注释，不参与匹配。
+`importlib.util.find_spec` 查 import 名（Cryptodome、pysilk），`pip list` 打印分发名（pycryptodomex、silk-python）。匹配用 `importlib.metadata.packages_distributions()`；manifest 的 `pythonPackages` 存分发名，`importName` 只作注释。
 
 ### PS 5.1 无 BOM 的 UTF-8（含中文）会炸解析
 
-bootstrap.ps1 的纯 ASCII 规矩是它的特例；`tests-ps/*.ps1` 含中文注释，必须写 UTF-8 **BOM**
-（`build-agents-md.ps1` 同款处理）。⚠️ **编辑动作会把 BOM 洗掉**，改完必须重补——
-锚点 `tests/ps-tests-contract.test.mjs` 会抓。2026-11-19 一轮里栽了两次。
+`bootstrap.ps1` 必须纯 ASCII（特例）；`tests-ps/*.ps1` 含中文必须带 UTF-8 BOM。编辑后重补 BOM，锚点测试会抓。
 
-### 修复也要喂失败输入（2026-11-19 二审打脸记）
+### 修复也要喂失败输入
 
-修 P3-6 时把坏分支改成引用不存在的 `curUser`——**修复本身带着必崩分支，122 条测试全绿**，
-因为坏分支没有一条用例。铁律 #2 对「修复」同样成立：**改完坏分支，构造一个会走坏分支的输入跑一遍**。
-二审 N1 抓的这条，比任何功能 bug 都值得记。
+修坏分支时构造会走坏分支的输入；否则坏分支必崩也可能全绿。
 
-### 工作区解析是双实现，改一处必须改两处
+### 工作区解析是双实现
 
-`bootstrap.ps1` 顶部的解析块和 `scripts/lib/paths.js` 的 `resolveWorkspace()` 必须同顺序、
-同兜底（参数 > 环境变量 > manifest.default > 内置 C:\DSH空间）。2026-11-19 审查前两边各写各的，
-同一台机器结论相反。回归锚点在 `tests/workspace-resolution.test.mjs`。
+改一处必须改另一处：`bootstrap.ps1` 顶部解析块与 `scripts/lib/paths.js` 的 `resolveWorkspace()`。2026-11-19 审查前两边各写各的，同一台机器结论相反；回归锚点 `tests/workspace-resolution.test.mjs`。
 
-## 已知缺陷 / 没做的
+### 文档里的断言要经得起核对
 
-2026-11-19 两轮自查审查 + 两轮第三方审计（`docs/审计-20261119-WorkBuddy.md`、`docs/审计二审-20261119.md`）的严重项**代码侧都已修**（二审 N1-N8 缺陷全清）（含 CI 判据失明、verify 批量输出、双脚本漂移三处、pip 吞 stderr），处置见 `docs/` 各报告与维护日志，回归锚点在 `tests/`。下表只记**仍然没做**的。
+- `verify.mjs` 的写入不是「一个探针」：G2 在宿主应用目录与 `~/.dsh/win-bash`（必要时 mkdir），P 在工作区，各一个探针，用后删除。
+- 「只补缺，已有的一律跳过」的例外：已存在但非 junction 的 `dsh-compaction-basic` 会被重链并保留 `.bak`。
+- G2 修复的 5 个手工包与 `manifest.g2.localPlugins` 是两个概念：前者是 `@deepseek-ai` 5 个包（公开库固定）；本地插件清单由用户自填，公开库默认为空。
+
+## 已知缺陷 / 没做（2026-12-17）
 
 | 项 | 状态 |
 |---|---|
-| MCP `tool_run` / `env_repair`（写操作） | **没做**。写操作 MCP = 任意命令执行面，要先想清白名单和审计 |
-| 真·裸机全流程验证 | **没跑过**——唯一没有代码解的项。清单与归档规范：`docs/裸机验证清单.md`（含 V5/V6 并测） |
-| 非标准安装路径（D 盘等） | 代码已走 `ctx.DSH_ROOT`，但**没在那样的机器上实测过** |
-| 非管理员会话 | winget 机器级安装的提权提示**没实测** |
-| Windows 10 / ARM64 / 离线 | 仍未实测；README「支持范围」已声明口径（2026-11-19） |
-| Get-CmdVersion 把 banner 首行当版本串（7z 显示版权行） | **没修**（审计 P3-5，纯展示问题） |
-| G2 修复产物无自动回滚校验 | **没做**（审计 P3-10），回滚步骤在 README「怎么退」 |
-| ExportInventory 调用前预探测 | **没做**（审计 P3-11，低价值——try/catch 已兜底） |
-| `G2` 修复源 | 源是宿主 `resources\app\dsh\node_modules` 与 `~/.dsh/plugins`，两者都得先从旧机带过来。真·新机两处皆空时修不了，得改成从 npm 拉（`npm pack @deepseek-ai/dsh-compaction-basic`） |
-| CI 实跑 | **跑过且修过**。2026-11-19 发现 Actions 12 次全红：GH 的 pwsh 包装器在步骤末尾 `exit $LASTEXITCODE`，把 bootstrap -Check 的合法退出码 1 漏给步骤，断言通过也判红。已修（断言后显式 `exit 0` 封尾，锚点在 `tests/ci-wrapper.test.mjs`）。实况以 Actions 页为准 |
-| `-DryRun` 计划预览 | **没做**（审查建议 #12） |
-| 00 段与 H 段工作区口径有重叠 | **不合并**（审查建议 #14）。00 查「前置到位」、H 查「内容完整」，各有用途 |
-| winget 退出码语义 | **2026-11-20 实测纠偏**：-1978335189（0x8A15002B）=已装无更新 → warn+复测；-1978335212（0x8A150014）=**源里没这个包 id** → bad。此前把 -1978335212 翻成「已安装」是错翻，当初驳回建议 #15 的理由一并作废；exiftool 的 winget id 也借此改正（ExifTool.ExifTool → OliverBetz.ExifTool） |
+| MCP 写操作（`tool_run` / `env_repair`） | 未实现；MCP 只读三件套 |
+| 真·裸机端到端验证 | 未归档；清单与规范在 `docs/裸机验证清单.md` |
+| 非标准安装路径（D 盘等） | 代码走 `ctx.DSH_ROOT` 与宿主解析，但未在真实机器验证 |
+| 非管理员会话 | winget 机器级安装的提权提示未实测 |
+| Windows 11 实机 `-Apply` | 本轮未执行；CI 只读验证，不执行 `-Apply`；Windows 10 1809、ARM64、离线环境未验证 |
+| `Get-CmdVersion` 首行 banner | 可能把版权行当版本串（展示层问题，未修） |
+| G2 修复产物回滚校验 | 半自动：打印变更与配对回滚命令；不自动校验；`dsh-compaction-basic` 重链保留 `.bak` |
+| ExportInventory 调用前预探测 | 未实现；异常处理已兜底 |
+| G2 修复源 | 宿主 `resources\app\dsh\node_modules` 与 `~/.dsh/plugins` 必须先拷来；源为空时需另行从 npm 获取 |
+| CI 实况 | 以 Actions 页为准；改 CI 时保留「断言后显式 `exit 0`」的封尾 |
+| `-DryRun` 计划预览 | 已实现（2026-12-17 文档更正；`$Apply` 提升后计算 `$doG2`） |
+| 00 段与 H 段工作区口径重叠 | 不合并：00 查前置到位，H 查内容完整 |
+| winget 退出码语义 | 已按实测纠偏（见「踩过的坑」） |
 
 ## 怎么确认你没改坏
 
 ```bash
-cd C:/DSH空间/.agents/skills/win-env-bootstrap
+# 在仓库根目录
+node --test "tests/**/*.test.mjs"
+node scripts/verify.mjs --profile=core
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke.ps1
 
-# 1. 三验
-node --test "tests/**/*.test.mjs" && node scripts/verify.mjs && powershell -File scripts/smoke.ps1
-
-# 2. 裸机模拟（必须有这两个环境变量才做得成）
+# 裸机模拟（用临时环境变量模拟新机；若路径存在性导致结果不同，以实际输出为准）
 mkdir -p /c/Windows/Temp/bare/ws /c/Windows/Temp/bare/home
 DSH_HOME='C:\Windows\Temp\bare\home' DSH_WORKSPACE='C:\Windows\Temp\bare\ws' \
-  node scripts/verify.mjs --only=00       # 应该报 3-4 项人工前置缺失
+  node scripts/verify.mjs --only=00
 
-# 3. 确认没有回退成硬编码
-grep -rn 'C:\\\\Software\\\\DSH' scripts/checks/    # 应该 0 处
+# 确认没有回退成硬编码，且 bootstrap.ps1 仍为纯 ASCII
+grep -rn 'C:\\\\Software\\\\DSH' scripts/checks/
 node -e "const s=require('fs').readFileSync('scripts/bootstrap.ps1','utf8');console.log('非ASCII:',[...s].filter(c=>c.charCodeAt(0)>127).length)"
+```
